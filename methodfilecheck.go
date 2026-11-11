@@ -57,8 +57,8 @@ func runMethodFileCheck(pass *analysis.Pass) (any, error) {
 			}
 
 			for _, spec := range group.Specs {
-				var typeSpec *ast.TypeSpec
 				var ok bool
+				var typeSpec *ast.TypeSpec
 
 				if typeSpec, ok = spec.(*ast.TypeSpec); !ok {
 					continue
@@ -113,8 +113,7 @@ func checkMethodFile(pass *analysis.Pass, file *ast.File, locations map[string]m
 			pass.Reportf(fn.Pos(), "method %s.%s: keep %s methods contiguous; another receiver's methods separate this block", receiver, fn.Name.Name, receiver)
 		}
 
-		// Report once per method run, like upstream, rather than once per method.
-		if receiver != previousReceiver && known && typ.file != file && !guarded[file] && !guarded[typ.file] {
+		if known && typ.file != file && !guarded[file] && !guarded[typ.file] {
 			filename := filepath.Base(pass.Fset.Position(typ.file.Pos()).Filename)
 			pass.Reportf(fn.Pos(), "method %s.%s: must be declared in %s with receiver type %s", receiver, fn.Name.Name, filename, receiver)
 		}

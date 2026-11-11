@@ -2,7 +2,7 @@ package methodfilecheck
 
 func (Across) First()   {} // want "method Across.First: must be declared in order.go with receiver type Across"
 func helperAcross()     {}
-func (*Across) Second() {}
+func (*Across) Second() {} // want "method Across.Second: must be declared in order.go with receiver type Across"
 
 type Interloper int
 

@@ -1,6 +1,8 @@
 package linters
 
 import (
+	"fmt"
+
 	"github.com/golangci/plugin-module-register/register"
 	"golang.org/x/tools/go/analysis"
 )
@@ -9,31 +11,52 @@ func init() {
 	register.Plugin("justtrack", NewJustTrack)
 }
 
-type JustTrackPlugin struct{}
+type justTrackSettings struct {
+	FileLength fileLengthSettings `json:"filelength"`
+}
 
-func NewJustTrack(_ any) (register.LinterPlugin, error) {
-	return &JustTrackPlugin{}, nil
+type JustTrackPlugin struct {
+	fileLengthSettings fileLengthSettings
+}
+
+func NewJustTrack(rawSettings any) (register.LinterPlugin, error) {
+	var err error
+	var settings justTrackSettings
+
+	if settings, err = register.DecodeSettings[justTrackSettings](rawSettings); err != nil {
+		return nil, fmt.Errorf("justtrack: %w", err)
+	}
+
+	if _, err = NewFileLength(settings.FileLength); err != nil {
+		return nil, err
+	}
+
+	return &JustTrackPlugin{fileLengthSettings: settings.FileLength}, nil
 }
 
 func (*JustTrackPlugin) GetLoadMode() string {
 	return register.LoadModeTypesInfo
 }
 
-func (*JustTrackPlugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
+func (p *JustTrackPlugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
+	var err error
 	var plugin register.LinterPlugin
 	var pluginAnalyzers []*analysis.Analyzer
-	var err error
 
 	constructors := []func(any) (register.LinterPlugin, error){
 		NewConstLocal,
+		func(_ any) (register.LinterPlugin, error) { return NewFileLength(p.fileLengthSettings) },
 		NewNoAnonStruct,
+		NewNoGroupedParams,
 		NewFuncMethod,
 		NewInTest,
 		NewMethodFileCheck,
 		NewDeclFileCheck,
 		NewMultilineBlock,
+		NewMultilineStringArg,
 		NewMethodOrder,
 		NewGosoLogger,
+		NewVarOrder,
 	}
 	analyzers := make([]*analysis.Analyzer, 0, len(constructors)+2)
 

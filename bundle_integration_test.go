@@ -67,11 +67,12 @@ func TestBundle(t *testing.T) {
 
 	require.True(t, hasBundleIssueAt(issues, "testlintdata/noanonstruct/structs.go", 12), "expected the existing non-fixable noanonstruct diagnostic")
 	require.True(t, hasBundleIssueAt(issues, "testlintdata/intest/helpers.go", 3), "expected the test-only production function diagnostic")
-	require.True(t, hasBundleIssueAt(issues, "testlintdata/declfilecheck/types.go", 3), "expected the private declaration ownership diagnostic")
+	require.True(t, hasBundleIssueAt(issues, "testlintdata/declfilecheck/declarations.go", 3), "expected the private declaration ownership diagnostic")
 	require.True(t, hasBundleIssueAt(issues, "testlintdata/constlocal/constants.go", 3), "expected the function-owned constant diagnostic")
 	require.True(t, hasBundleIssueAt(issues, "testlintdata/constlocal/local.go", 4), "expected the single-use local constant diagnostic")
 	require.True(t, hasBundleIssueAt(issues, "testlintdata/gosologger/validation/types.go", 38), "expected a bundled logger format/type diagnostic")
 	require.True(t, hasBundleIssueAt(issues, "testlintdata/gosologger/validation/pointers.go", 23), "expected a bundled logger pointer diagnostic")
+	require.True(t, hasBundleIssueAt(issues, "testlintdata/varorder/vars.go", 10), "expected the local variable order diagnostic")
 
 	fix := runBundleCommand(t, binary, lintArgs(repoRoot, true, fixablePackages), sourceRoot, env)
 	require.Equal(t, 1, fix.exitCode, "expected only withheld manual findings after --fix; stdout:\n%s\nstderr:\n%s", fix.stdout, fix.stderr)
@@ -234,7 +235,7 @@ func inlineBundleArgs(config string, fix bool) []string {
 	return args
 }
 
-func runInlineBundleFixes(t *testing.T, binary, config, sourceRoot string, env []string, passes int) {
+func runInlineBundleFixes(t *testing.T, binary string, config string, sourceRoot string, env []string, passes int) {
 	t.Helper()
 	// Each whole-file linter edit set is checked before the next pass can expose
 	// more work. Competing shared owners must never produce an invalid union.
@@ -246,7 +247,7 @@ func runInlineBundleFixes(t *testing.T, binary, config, sourceRoot string, env [
 	}
 }
 
-func assertInlineBundleInitializers(t *testing.T, source []byte, errorInlined, booleanInlined bool) {
+func assertInlineBundleInitializers(t *testing.T, source []byte, errorInlined bool, booleanInlined bool) {
 	t.Helper()
 	file, err := parser.ParseFile(token.NewFileSet(), "fixture.go", source, 0)
 	require.NoError(t, err)
@@ -281,13 +282,22 @@ func assertInlineBundleInitializers(t *testing.T, source []byte, errorInlined, b
 func assertInlineGuardManualIssues(t *testing.T, issues []bundleLintIssue) {
 	t.Helper()
 	expected := map[string]int{"iferrinline": 2, "okinline": 2}
-	require.Len(t, issues, 5)
+	variableOrder := map[string]int{"iferrinline": 2, "multilineblock": 1, "okinline": 1}
+	require.Len(t, issues, 9)
 	privateWithoutInterface := false
 
 	for _, issue := range issues {
 		require.Equal(t, "justtrack", issue.FromLinter)
 
 		filename := filepath.ToSlash(issue.Pos.Filename)
+		if strings.HasPrefix(issue.Text, "varorder:") {
+			fixturePackage := filepath.Base(filepath.Dir(filename))
+			require.Positive(t, variableOrder[fixturePackage], "unexpected variable order finding in %s", filename)
+			variableOrder[fixturePackage]--
+
+			continue
+		}
+
 		if strings.HasSuffix(filename, "testlintdata/iferrinline/iferrinline.go") {
 			// Upstream already omitted this fix: the private concrete result
 			// has no accessible interface through which to declare it.
@@ -307,6 +317,10 @@ func assertInlineGuardManualIssues(t *testing.T, issues []bundleLintIssue) {
 
 	require.True(t, privateWithoutInterface)
 	for _, remaining := range expected {
+		require.Zero(t, remaining)
+	}
+
+	for _, remaining := range variableOrder {
 		require.Zero(t, remaining)
 	}
 }
@@ -362,7 +376,7 @@ func collectBundleGoldens(t *testing.T, fixtureRoot string) []bundleGolden {
 		return nil
 	})
 	require.NoError(t, err, "discover existing analyzer goldens")
-	sort.Slice(goldens, func(i, j int) bool { return goldens[i].relativePath < goldens[j].relativePath })
+	sort.Slice(goldens, func(i int, j int) bool { return goldens[i].relativePath < goldens[j].relativePath })
 
 	return goldens
 }
@@ -385,7 +399,7 @@ func goldenFixturePackages(goldens []bundleGolden) []string {
 	return packages
 }
 
-func copyGoFixtures(sourceRoot, destinationRoot string) error {
+func copyGoFixtures(sourceRoot string, destinationRoot string) error {
 	return filepath.WalkDir(sourceRoot, func(sourcePath string, entry fs.DirEntry, walkErr error) error {
 		var err error
 		var relativePath string
@@ -416,7 +430,7 @@ func copyGoFixtures(sourceRoot, destinationRoot string) error {
 	})
 }
 
-func bundleTestEnv(workspace, gopath string) []string {
+func bundleTestEnv(workspace string, gopath string) []string {
 	return []string{
 		"PATH=" + os.Getenv("PATH"),
 		"HOME=" + filepath.Join(workspace, "home"),

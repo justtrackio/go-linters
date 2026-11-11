@@ -1,6 +1,6 @@
 # go-linters
 
-Custom golangci-lint bundle containing the `constlocal`, `declfilecheck`, `funcmethod`, `gosologger`, `intest`, `iferrinline`, `methodfilecheck`, `multilineblock`, `noanonstruct`, `okinline`, and `methodorder` analyzers.
+Custom golangci-lint bundle containing the `constlocal`, `filelength`, `declfilecheck`, `funcmethod`, `gosologger`, `intest`, `iferrinline`, `methodfilecheck`, `multilineblock`, `multilinestringarg`, `noanonstruct`, `nogroupedparams`, `okinline`, `methodorder`, and `varorder` analyzers.
 
 ## Install with mise
 
@@ -64,6 +64,7 @@ New releases can introduce lint failures on unchanged branches.
 | Rule | Autofix support |
 | --- | --- |
 | `constlocal` | No |
+| `filelength` | No |
 | `declfilecheck` | No |
 | `funcmethod` | No |
 | `gosologger` | **Yes**, for literal format strings |
@@ -71,9 +72,12 @@ New releases can introduce lint failures on unchanged branches.
 | `iferrinline` | **Yes**, when a safe fix can be generated |
 | `methodfilecheck` | No |
 | `multilineblock` | **Yes** |
+| `multilinestringarg` | No |
 | `noanonstruct` | No |
+| `nogroupedparams` | No |
 | `okinline` | **Yes**, when a safe fix can be generated |
 | `methodorder` | No |
+| `varorder` | No |
 
 Apply supported fixes by running the custom binary with `--fix`:
 
@@ -81,6 +85,40 @@ Apply supported fixes by running the custom binary with `--fix`:
 cd /path/to/some/other/repo
 /path/to/go-linters/bin/golangci-lint run --fix ./...
 ```
+
+### nogroupedparams
+
+Requires a separate type for each input parameter. Write
+`func Open(editor string, path string)` instead of `func Open(editor, path string)`.
+
+The rule checks functions, methods, closures, interfaces, and function types,
+including test files. It reports each group once, including groups with blank
+parameter names. Generated files are excluded. Named return values, type
+parameters, and struct fields are unchanged. The rule offers no autofix.
+The `justtrack` plugin includes this rule. Keep `gocritic.paramTypeCombine`
+disabled because it requires the opposite style.
+
+### varorder
+
+Consecutive local `var` declarations must put `ok` first, followed by `err`,
+followed by other variables. If `ok` is absent, `err` comes first.
+Other variables can remain in any order.
+
+```go
+var ok bool
+var err error
+var managerRepository domain.ManagerRepositoryReadOnly
+var businessUnitRepository domain.BusinessUnitRepositoryReadOnly
+```
+
+The rule also checks grouped declarations, names within one declaration,
+nested blocks, switch cases, select cases, and test files.
+Comments and blank lines do not separate consecutive declarations.
+A statement other than a `var` declaration starts a new sequence.
+Package variables, short declarations (`:=`), and generated files are excluded.
+The rule checks names regardless of their types or initializers.
+It offers no autofix because moving declarations can change initialization
+order or variable scope. The `justtrack` plugin includes this rule.
 
 ## Build and check the bundle
 
@@ -363,26 +401,24 @@ The `justtrack` bundle includes this rule. To enable it individually, configure 
 
 ## declfilecheck
 
-Reports unexported package types, constants, and variables whose production users
+Reports package types and unexported constants and variables whose production users
 belong to exactly one other file. Move the declaration to the reported file.
-Ownership follows references through other private declarations, including
+Ownership follows references through other declarations, including
 recursive type groups, so a helper type used by another helper type inherits its
 ultimate users. References within the declaration itself do not establish ownership.
 Unused declarations are left to `unused`.
 
-A file containing a type used by at least two other production files is treated
-as a package type collection: no declarations in that file are reported.
-Both exported and unexported types establish a collection, and ownership follows
-type dependencies. The exemption uses references, not the filename. Uses in the
-declaration's own file and in tests do not establish a shared collection.
+A file containing multiple package types is treated as a type collection only
+when its filename contains `types`, for example `request_types.go`. No declarations
+in a type collection are reported. A single type is checked even in `types.go`.
 
-Test references do not establish production ownership. Exported declarations and
-functions establish ownership in their own file; methods do too, preserving the
-receiver placement enforced by `methodfilecheck`. Independent constant specs are
-checked separately. Constant blocks containing implicit expressions or the built-in
-`iota` are considered as a unit to preserve their positional semantics. Multi-name
-constant and variable specs also stay together. Units containing exported names
-or blank identifiers are skipped.
+Test references do not establish production ownership. Exported types are checked
+in the same way as unexported types. Functions and methods establish ownership in
+their own file, preserving the receiver placement enforced by `methodfilecheck`.
+Independent constant specs are checked separately. Constant blocks containing implicit
+expressions or the built-in `iota` are considered as a unit to preserve their positional semantics. Multi-name
+constant and variable specs also stay together. Constant and variable units containing
+exported names or blank identifiers are skipped.
 
 Generated files, files with build directives, and platform-specific filenames
 are not move candidates or destinations. Their references still establish ownership
@@ -402,7 +438,7 @@ linters:
     custom:
       declfilecheck:
         type: module
-        description: reports private types, constants, and variables owned by one other production file
+        description: reports types and private constants and variables owned by one other production file
         original-url: github.com/justtrackio/go-linters
 ```
 
@@ -410,7 +446,8 @@ linters:
 
 **Autofix: No.**
 
-Keeps receiver types and their methods in the same file. Within that file, the
+Keeps receiver types and their methods in the same file. Each method in a
+different file is reported. Within the type's file, the
 first method must follow the type declaration with only constructors in between.
 A constructor is a package function named with a `New`, `Provide`, `Create`, or
 `Build` prefix, exported or unexported, whose first result is the receiver type
@@ -741,3 +778,87 @@ Run `golangci-lint run --fix` with the custom binary to correct literal formats.
 go mod tidy
 go test ./...
 ```
+
+## multilinestringarg
+
+Requires string literals that span source lines in function or method call arguments
+to be declared as a variable or constant before the call. This includes literals
+inside concatenations, conversions, and composite literals passed as arguments.
+Single-line strings containing `\n` are allowed. Generated files are skipped;
+test files are checked. Closure bodies are checked independently of the outer call.
+
+```go
+// Before:
+rows, err := db.QueryContext(ctx, `SELECT name
+FROM views`)
+
+// After:
+const query = `SELECT name
+FROM views`
+rows, err := db.QueryContext(ctx, query)
+```
+
+The `justtrack` bundle includes this rule. It reports findings without an autofix.
+The `constlocal` rule preserves single-use multiline constants passed to calls.
+
+## filelength
+
+Reports Go files with more than 1000 physical lines by default, including comments and blank
+lines. Test files are checked; generated files are skipped. The diagnostic is
+attached to the package declaration:
+
+```text
+file has 1200 lines (limit 1000); split by domain responsibility; if one receiver owns multiple responsibilities, extract focused types and compose them explicitly; keep each type and its methods in one file; preserve behavior and update callers; avoid arbitrary file chunks, forwarding-only wrappers, and lint suppressions
+```
+
+Choose cohesive domain responsibilities and give the resulting files meaningful names.
+If a large receiver combines several responsibilities, extract a focused type for
+each responsibility and compose those types explicitly. Keep each type and its
+methods in one file to satisfy `methodfilecheck`. For example, a worker can retain
+scheduling and delegate Git operations to a worktree type. Update callers to use
+the extracted types directly. Preserve validation, error handling, resource
+ownership, and operation ordering. Avoid forwarding-only wrappers and lint
+suppressions used only to satisfy the line limit.
+The rule measures size; it does not infer responsibilities or validate the split.
+There is no autofix. The `justtrack` bundle includes this rule.
+
+To enable it separately:
+
+```yaml
+linters:
+  enable:
+    - filelength
+  settings:
+    custom:
+      filelength:
+        type: module
+        description: reports large files with guidance to split by responsibility
+        original-url: github.com/justtrackio/go-linters
+```
+
+Set a positive integer `max-lines` to override the default. With `justtrack`, use:
+
+```yaml
+linters:
+  settings:
+    custom:
+      justtrack:
+        settings:
+          filelength:
+            max-lines: 1500
+```
+
+With the standalone `filelength` plugin, use:
+
+```yaml
+linters:
+  settings:
+    custom:
+      filelength:
+        settings:
+          max-lines: 1500
+```
+
+Merge these settings into the plugin configuration shown above. Zero, negative,
+non-integer values, and unknown settings are rejected. Omitted or null
+`max-lines` uses 1000.

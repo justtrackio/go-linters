@@ -1,6 +1,7 @@
 package declfilecheck
 
 func Other() {
+	_ = SharedRequest{}
 	_ = shared{}
 	_ = otherUser{}
 	_ = pairB

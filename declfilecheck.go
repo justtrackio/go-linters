@@ -15,7 +15,7 @@ func init() {
 	register.Plugin("declfilecheck", NewDeclFileCheck)
 }
 
-// DeclFileCheckPlugin places private declarations with their production users.
+// DeclFileCheckPlugin places declarations with their production users.
 type DeclFileCheckPlugin struct{}
 
 func NewDeclFileCheck(_ any) (register.LinterPlugin, error) {
@@ -29,19 +29,18 @@ func (*DeclFileCheckPlugin) GetLoadMode() string {
 func (*DeclFileCheckPlugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
 	return []*analysis.Analyzer{{
 		Name: "declfilecheck",
-		Doc:  "reports private types, constants, and variables owned by one other production file",
+		Doc:  "reports types and private constants and variables owned by one other production file",
 		Run:  runDeclFileCheck,
 	}}, nil
 }
 
 type fileDeclaration struct {
-	file    *ast.File
-	nodes   []ast.Node
-	names   []*ast.Ident
-	kind    token.Token
-	movable bool
-	owners  map[*ast.File]bool
-	users   map[*fileDeclaration]bool
+	file   *ast.File
+	nodes  []ast.Node
+	names  []*ast.Ident
+	kind   token.Token
+	owners map[*ast.File]bool
+	users  map[*fileDeclaration]bool
 }
 
 func runDeclFileCheck(pass *analysis.Pass) (any, error) {
@@ -68,8 +67,8 @@ func collectFileDeclarationOwners(pass *analysis.Pass, declarations []*fileDecla
 		}
 
 		for _, decl := range file.Decls {
-			var group *ast.GenDecl
 			var ok bool
+			var group *ast.GenDecl
 
 			if group, ok = decl.(*ast.GenDecl); !ok {
 				collectFileDeclarationUses(pass, decl, file, nil, objects)
@@ -103,10 +102,10 @@ func propagateFileDeclarationOwners(declarations []*fileDeclaration) {
 }
 
 func reportFileDeclarations(pass *analysis.Pass, declarations []*fileDeclaration) {
-	collections := sharedTypeCollections(declarations)
+	collections := typeCollections(pass, declarations)
 
 	for _, declaration := range declarations {
-		if !declaration.movable || collections[declaration.file] || len(declaration.owners) != 1 {
+		if collections[declaration.file] || len(declaration.owners) != 1 {
 			continue
 		}
 
@@ -123,20 +122,19 @@ func reportFileDeclarations(pass *analysis.Pass, declarations []*fileDeclaration
 	}
 }
 
-func sharedTypeCollections(declarations []*fileDeclaration) map[*ast.File]bool {
+func typeCollections(pass *analysis.Pass, declarations []*fileDeclaration) map[*ast.File]bool {
 	collections := make(map[*ast.File]bool)
+	typeCounts := make(map[*ast.File]int)
 
 	for _, declaration := range declarations {
 		if declaration.kind != token.TYPE {
 			continue
 		}
 
-		externalOwners := len(declaration.owners)
-		if declaration.owners[declaration.file] {
-			externalOwners--
-		}
+		typeCounts[declaration.file]++
 
-		if externalOwners > 1 {
+		filename := filepath.Base(pass.Fset.PositionFor(declaration.file.Pos(), false).Filename)
+		if typeCounts[declaration.file] > 1 && strings.Contains(filename, "types") {
 			collections[declaration.file] = true
 		}
 	}
@@ -193,7 +191,7 @@ func constantBlockDependsOnPosition(pass *analysis.Pass, group *ast.GenDecl) boo
 }
 
 func addFileDeclaration(pass *analysis.Pass, file *ast.File, kind token.Token, specs []ast.Spec, declarations []*fileDeclaration, objects map[types.Object]*fileDeclaration) []*fileDeclaration {
-	declaration := &fileDeclaration{file: file, kind: kind, movable: true, owners: make(map[*ast.File]bool), users: make(map[*fileDeclaration]bool)}
+	declaration := &fileDeclaration{file: file, kind: kind, owners: make(map[*ast.File]bool), users: make(map[*fileDeclaration]bool)}
 	for _, spec := range specs {
 		declaration.nodes = append(declaration.nodes, spec)
 		var names []*ast.Ident
@@ -210,11 +208,6 @@ func addFileDeclaration(pass *analysis.Pass, file *ast.File, kind token.Token, s
 				return declarations
 			}
 
-			if ast.IsExported(name.Name) {
-				declaration.movable = false
-				declaration.owners[file] = true
-			}
-
 			declaration.names = append(declaration.names, name)
 		}
 	}
@@ -228,8 +221,8 @@ func addFileDeclaration(pass *analysis.Pass, file *ast.File, kind token.Token, s
 
 func collectFileDeclarationUses(pass *analysis.Pass, node ast.Node, file *ast.File, user *fileDeclaration, objects map[types.Object]*fileDeclaration) {
 	ast.Inspect(node, func(node ast.Node) bool {
-		var ident *ast.Ident
 		var ok bool
+		var ident *ast.Ident
 
 		if ident, ok = node.(*ast.Ident); !ok {
 			return true
