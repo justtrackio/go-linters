@@ -412,6 +412,9 @@ Local constants used several times remain valid, including references from neste
 
 Exported package constants, explicitly typed constants, unused constants, generated declarations,
 and declarations in build-constrained files are skipped. Blocks with `iota` or implicit values are skipped.
+Two or more adjacent constants in the same `const` declaration are also skipped when their first
+word matches case-insensitively, as in `metricRequestCount`, `metric_request_size`, and `MetricTotalDuration`.
+Camel-case transitions and underscores separate words.
 A reference from generated code prevents a report. No automatic fix is offered.
 
 The `justtrack` bundle includes this rule. To enable it individually, configure `constlocal` as a module plugin.
@@ -433,11 +436,14 @@ declaration's own file and in tests do not establish a shared collection.
 
 Test references do not establish production ownership. Exported declarations and
 functions establish ownership in their own file; methods do too, preserving the
-receiver placement enforced by `methodfilecheck`. Independent constant specs are
-checked separately. Constant blocks containing implicit expressions or the built-in
-`iota` are considered as a unit to preserve their positional semantics. Multi-name
-constant and variable specs also stay together. Units containing exported names
-or blank identifiers are skipped.
+receiver placement enforced by `methodfilecheck`. Context key types with a read
+and write accessor stay with their `methodorder` group. Adjacent constants in
+the same declaration use the same name grouping as `constlocal` and are checked
+together against the combined set of production users. Independent
+constant specs are checked separately. Constant blocks containing implicit
+expressions or the built-in `iota` are considered as a unit to preserve their
+positional semantics. Multi-name constant and variable specs also stay together.
+Units containing exported names or blank identifiers are skipped.
 
 Generated files, files with build directives, and platform-specific filenames
 are not move candidates or destinations. Their references still establish ownership
