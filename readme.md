@@ -103,6 +103,9 @@ linters:
 
 Fix the Mockery configuration and regenerate, rather than editing generated Go.
 The rule checks output on the current build, not the YAML configuration.
+For reusable mocks, it checks the filename, Go package, and immediate directory
+name. Mockery's output does not identify the source package, so the rule cannot
+verify that `mocks/` is beside the original interface.
 
 ## mockerytest
 

@@ -6,21 +6,11 @@ type Mock struct{}
 type Call struct{}
 
 func (m *Mock) On(methodName string, arguments ...interface{}) *Call {
-	return &Call{}
+	return nil
 }
 
 func (m *Mock) Called(arguments ...interface{}) Arguments {
 	return nil
-}
-
-func (m *Mock) AssertExpectations(t TestingT) bool {
-	return true
-}
-
-type TestingT interface {
-	Logf(format string, args ...interface{})
-	Errorf(format string, args ...interface{})
-	FailNow()
 }
 
 type Arguments []interface{}
@@ -30,5 +20,5 @@ func (args Arguments) Get(index int) interface{} {
 }
 
 func (c *Call) Return(returnArguments ...interface{}) *Call {
-	return c
+	return nil
 }
