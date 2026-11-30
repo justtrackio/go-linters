@@ -1,7 +1,10 @@
 package linters
 
 import (
+	"bytes"
+	"fmt"
 	"go/ast"
+	"go/scanner"
 	"go/token"
 	"go/types"
 	"strings"
@@ -34,8 +37,8 @@ func (p *MethodOrderPlugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
 }
 
 func runMethodOrder(pass *analysis.Pass) (any, error) {
-	var method *ast.FuncDecl
-	var ok bool
+	var err error
+	var source styleSource
 
 	users := methodOrderUsers(pass)
 	for _, file := range pass.Files {
@@ -43,52 +46,200 @@ func runMethodOrder(pass *analysis.Pass) (any, error) {
 			continue
 		}
 
-		typePositions := receiverTypePositions(file)
-
-		for _, decl := range file.Decls {
-			if method, ok = decl.(*ast.FuncDecl); !ok {
-				continue
-			}
-
-			reportMethodOrderType(pass, method, typePositions)
-
-			reportMethodOrderCaller(pass, file, method, users)
+		if source, err = newStyleSource(pass, file); err != nil {
+			return nil, err
 		}
+
+		reportMethodOrder(pass, file, source, users)
 	}
 
 	return nil, nil
 }
 
-func reportMethodOrderType(pass *analysis.Pass, method *ast.FuncDecl, typePositions map[string]token.Pos) {
+type methodOrderConstraint struct {
+	after   ast.Decl
+	message string
+}
+
+func reportMethodOrder(pass *analysis.Pass, file *ast.File, source styleSource, users map[*types.Func]map[*ast.FuncDecl]bool) {
+	receivers := receiverTypeDeclarations(file)
+	constraints := make(map[ast.Decl][]methodOrderConstraint)
+
+	for _, decl := range file.Decls {
+		if method, ok := decl.(*ast.FuncDecl); ok {
+			if constraint := methodOrderReceiver(method, receivers); constraint.after != nil {
+				constraints[decl] = append(constraints[decl], constraint)
+			}
+
+			if constraint := methodOrderCaller(pass, file, method, users); constraint.after != nil {
+				constraints[decl] = append(constraints[decl], constraint)
+			}
+		}
+	}
+
+	edits := reorderMethods(source, file.Decls, constraints)
+	for _, decl := range file.Decls {
+		for _, constraint := range constraints[decl] {
+			if decl.Pos() < constraint.after.Pos() {
+				reportStyleFix(pass, decl.(*ast.FuncDecl).Name.Pos(), constraint.message, edits)
+			}
+		}
+	}
+}
+
+func methodOrderReceiver(method *ast.FuncDecl, receivers map[string]*ast.GenDecl) methodOrderConstraint {
 	if method.Recv == nil || len(method.Recv.List) != 1 {
-		return
+		return methodOrderConstraint{}
 	}
 
 	receiver := methodOrderName(method.Recv.List[0].Type)
 	if receiver == nil {
-		return
+		return methodOrderConstraint{}
 	}
 
-	if pos, exists := typePositions[receiver.Name]; exists && method.Pos() < pos {
-		pass.Reportf(method.Name.Pos(), "method %s must be declared after receiver type %s in the same file", method.Name.Name, receiver.Name)
+	if decl := receivers[receiver.Name]; decl != nil {
+		return methodOrderConstraint{
+			after:   decl,
+			message: fmt.Sprintf("method %s must be declared after receiver type %s in the same file", method.Name.Name, receiver.Name),
+		}
 	}
+
+	return methodOrderConstraint{}
 }
 
-func reportMethodOrderCaller(pass *analysis.Pass, file *ast.File, method *ast.FuncDecl, users map[*types.Func]map[*ast.FuncDecl]bool) {
+func methodOrderCaller(pass *analysis.Pass, file *ast.File, method *ast.FuncDecl, users map[*types.Func]map[*ast.FuncDecl]bool) methodOrderConstraint {
 	obj, _ := pass.TypesInfo.Defs[method.Name].(*types.Func)
 	if obj == nil || obj.Exported() {
-		return
+		return methodOrderConstraint{}
 	}
 
 	caller := methodOrderSoleCaller(pass, users, obj)
-	if caller != nil && method.Pos() < caller.Pos() && file.Pos() <= caller.Pos() && caller.End() <= file.End() {
+	if caller != nil && file.Pos() <= caller.Pos() && caller.End() <= file.End() {
 		kind := "function"
 		if method.Recv != nil {
 			kind = "method"
 		}
 
-		pass.Reportf(method.Name.Pos(), "%s %s is used only by %s; declare it after %s in the same file", kind, method.Name.Name, caller.Name.Name, caller.Name.Name)
+		return methodOrderConstraint{
+			after:   caller,
+			message: fmt.Sprintf("%s %s is used only by %s; declare it after %s in the same file", kind, method.Name.Name, caller.Name.Name, caller.Name.Name),
+		}
 	}
+
+	return methodOrderConstraint{}
+}
+
+func reorderMethods(source styleSource, declarations []ast.Decl, constraints map[ast.Decl][]methodOrderConstraint) []analysis.TextEdit {
+	var plan methodOrderPlan
+	plan.destinations = make(map[ast.Decl]ast.Decl)
+	plan.moves = make(map[ast.Decl][]ast.Decl)
+
+	for _, decl := range declarations {
+		plan.destination(decl, constraints)
+	}
+
+	var edits []analysis.TextEdit
+	for _, decl := range declarations {
+		if moves := plan.moves[decl]; len(moves) != 0 {
+			group := methodMoveEdits(source, decl, moves)
+			if len(group) == 0 {
+				return nil
+			}
+
+			edits = append(edits, group...)
+		}
+	}
+
+	return edits
+}
+
+type methodOrderPlan struct {
+	destinations map[ast.Decl]ast.Decl
+	moves        map[ast.Decl][]ast.Decl
+}
+
+func (p methodOrderPlan) destination(decl ast.Decl, constraints map[ast.Decl][]methodOrderConstraint) ast.Decl {
+	if destination := p.destinations[decl]; destination != nil {
+		return destination
+	}
+
+	destination := decl
+	for _, constraint := range constraints[decl] {
+		if anchor := p.destination(constraint.after, constraints); anchor.Pos() > destination.Pos() {
+			destination = anchor
+		}
+	}
+
+	if destination != decl {
+		p.moves[destination] = append(p.moves[destination], decl)
+	}
+
+	p.destinations[decl] = destination
+
+	return destination
+}
+
+func methodMoveEdits(source styleSource, anchor ast.Decl, moves []ast.Decl) []analysis.TextEdit {
+	var replacement bytes.Buffer
+	var edits []analysis.TextEdit
+
+	end := methodLineEnd(source, anchor)
+	if end == token.NoPos {
+		return nil
+	}
+
+	for _, decl := range moves {
+		method := decl.(*ast.FuncDecl)
+		start := method.Pos()
+
+		if method.Doc != nil {
+			start = method.Doc.Pos()
+		}
+
+		line := source.file.LineStart(source.file.Line(start))
+		if len(bytes.TrimSpace(source.text(line, start))) != 0 {
+			return nil
+		}
+
+		last := methodLineEnd(source, method)
+		if last == token.NoPos || methodHasDirective(source, start, last) {
+			return nil
+		}
+
+		replacement.WriteByte('\n')
+		replacement.Write(bytes.TrimRight(source.text(line, last), "\r\n"))
+		replacement.WriteByte('\n')
+		edits = append(edits, analysis.TextEdit{Pos: line, End: last})
+	}
+
+	return append(edits, analysis.TextEdit{Pos: end, End: end, NewText: replacement.Bytes()})
+}
+
+func methodLineEnd(source styleSource, decl ast.Decl) token.Pos {
+	end := source.nextLine(decl.End() - 1)
+	tail := source.text(decl.End(), end)
+	var lexer scanner.Scanner
+	lexer.Init(token.NewFileSet().AddFile("", -1, len(tail)), tail, nil, 0)
+
+	if _, kind, _ := lexer.Scan(); kind == token.EOF && lexer.ErrorCount == 0 {
+		return end
+	}
+
+	return token.NoPos
+}
+
+func methodHasDirective(source styleSource, start token.Pos, end token.Pos) bool {
+	for _, group := range source.comments {
+		if start <= group.Pos() && group.Pos() < end {
+			for _, comment := range group.List {
+				if strings.HasPrefix(comment.Text, "//go:") || strings.HasPrefix(comment.Text, "//line ") || strings.HasPrefix(comment.Text, "/*line ") {
+					return true
+				}
+			}
+		}
+	}
+
+	return false
 }
 
 // Include generated files when counting users. Test references do not establish
@@ -108,9 +259,9 @@ func methodOrderUsers(pass *analysis.Pass) map[*types.Func]map[*ast.FuncDecl]boo
 func collectMethodOrderUsers(pass *analysis.Pass, decl ast.Decl, testFile bool, users map[*types.Func]map[*ast.FuncDecl]bool) {
 	caller, _ := decl.(*ast.FuncDecl)
 	ast.Inspect(decl, func(node ast.Node) bool {
+		var ok bool
 		var id *ast.Ident
 		var obj *types.Func
-		var ok bool
 
 		if id, ok = node.(*ast.Ident); !ok {
 			return true
@@ -175,8 +326,8 @@ func methodOrderSoleCaller(pass *analysis.Pass, users map[*types.Func]map[*ast.F
 	return first
 }
 
-func receiverTypePositions(file *ast.File) map[string]token.Pos {
-	types := make(map[string]token.Pos)
+func receiverTypeDeclarations(file *ast.File) map[string]*ast.GenDecl {
+	types := make(map[string]*ast.GenDecl)
 	for _, decl := range file.Decls {
 		gen, ok := decl.(*ast.GenDecl)
 		if !ok || gen.Tok != token.TYPE {
@@ -185,7 +336,7 @@ func receiverTypePositions(file *ast.File) map[string]token.Pos {
 
 		for _, spec := range gen.Specs {
 			typ := spec.(*ast.TypeSpec)
-			types[typ.Name.Name] = typ.Pos()
+			types[typ.Name.Name] = gen
 		}
 	}
 

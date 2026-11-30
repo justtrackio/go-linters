@@ -73,6 +73,9 @@ func TestBundle(t *testing.T) {
 	require.True(t, hasBundleIssueAt(issues, "testlintdata/gosologger/validation/types.go", 38), "expected a bundled logger format/type diagnostic")
 	require.True(t, hasBundleIssueAt(issues, "testlintdata/gosologger/validation/pointers.go", 23), "expected a bundled logger pointer diagnostic")
 	require.True(t, hasBundleIssueAt(issues, "testlintdata/varorder/vars.go", 10), "expected the local variable order diagnostic")
+	require.True(t, hasBundleIssueAt(issues, "testlintdata/multilinecallargs/calls.go", 5), "expected the multiline call arguments diagnostic")
+	require.True(t, hasBundleIssueAt(issues, "testlintdata/multilineliteralrange/ranges.go", 4), "expected the multiline range slice diagnostic")
+	require.True(t, hasBundleIssueAt(issues, "testlintdata/multilineifinit/calls.go", 6), "expected the multiline if initializer diagnostic")
 
 	fix := runBundleCommand(t, binary, lintArgs(repoRoot, true, fixablePackages), sourceRoot, env)
 	require.Equal(t, 1, fix.exitCode, "expected only withheld manual findings after --fix; stdout:\n%s\nstderr:\n%s", fix.stdout, fix.stderr)
@@ -151,13 +154,15 @@ func TestBundleInlineSelectionCacheIsolation(t *testing.T) {
 	require.True(t, filepath.IsAbs(binary))
 	standalone := []string{"noanonstruct", "iferrinline", "funcmethod", "okinline", "methodfilecheck", "multilineblock", "methodorder"}
 
-	for _, direction := range []struct {
+	directions := []struct {
 		name         string
 		warm, target []string
 	}{
 		{"aggregate-to-standalone", []string{"justtrack"}, standalone},
 		{"standalone-to-aggregate", standalone, []string{"justtrack"}},
-	} {
+	}
+
+	for _, direction := range directions {
 		t.Run(direction.name, func(t *testing.T) {
 			workspace, sourceRoot, filename, env := inlineBundleWorkspace(t, selectiveInlineSiblingSource())
 			config := writeInlineBundleConfig(t, workspace, direction.warm)
@@ -220,7 +225,12 @@ func writeInlineBundleConfig(t *testing.T, workspace string, selection []string)
 	}
 
 	config += "  settings:\n    custom:\n"
-	for _, plugin := range []string{"justtrack", "noanonstruct", "iferrinline", "funcmethod", "okinline", "methodfilecheck", "multilineblock", "methodorder"} {
+	plugins := []string{
+		"justtrack", "noanonstruct", "iferrinline", "funcmethod", "okinline", "methodfilecheck", "multilineblock",
+		"methodorder", "nogroupedparams", "multilinecallargs", "multilineifinit", "varorder",
+	}
+
+	for _, plugin := range plugins {
 		config += "      " + plugin + ":\n        type: module\n        description: inline regression\n        original-url: github.com/justtrackio/go-linters\n"
 	}
 
@@ -282,22 +292,13 @@ func assertInlineBundleInitializers(t *testing.T, source []byte, errorInlined bo
 func assertInlineGuardManualIssues(t *testing.T, issues []bundleLintIssue) {
 	t.Helper()
 	expected := map[string]int{"iferrinline": 2, "okinline": 2}
-	variableOrder := map[string]int{"iferrinline": 2, "multilineblock": 1, "okinline": 1}
-	require.Len(t, issues, 9)
+	require.Len(t, issues, 5)
 	privateWithoutInterface := false
 
 	for _, issue := range issues {
 		require.Equal(t, "justtrack", issue.FromLinter)
 
 		filename := filepath.ToSlash(issue.Pos.Filename)
-		if strings.HasPrefix(issue.Text, "varorder:") {
-			fixturePackage := filepath.Base(filepath.Dir(filename))
-			require.Positive(t, variableOrder[fixturePackage], "unexpected variable order finding in %s", filename)
-			variableOrder[fixturePackage]--
-
-			continue
-		}
-
 		if strings.HasSuffix(filename, "testlintdata/iferrinline/iferrinline.go") {
 			// Upstream already omitted this fix: the private concrete result
 			// has no accessible interface through which to declare it.
@@ -317,10 +318,6 @@ func assertInlineGuardManualIssues(t *testing.T, issues []bundleLintIssue) {
 
 	require.True(t, privateWithoutInterface)
 	for _, remaining := range expected {
-		require.Zero(t, remaining)
-	}
-
-	for _, remaining := range variableOrder {
 		require.Zero(t, remaining)
 	}
 }

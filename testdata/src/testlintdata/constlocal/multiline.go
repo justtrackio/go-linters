@@ -19,13 +19,31 @@ name FROM views`
 }
 
 func SingleLineCall() {
-	const query = "SELECT name FROM views" // want "local constant query is used once; inline its value"
+	const query = "SELECT name FROM views"
 	consumeQuery(query)
 }
 
 func EscapedNewlineCall() {
-	const query = "SELECT\nname FROM views" // want "local constant query is used once; inline its value"
+	const query = "SELECT\nname FROM views"
 	consumeQuery(query)
+}
+
+func MultilineReturn() string {
+	const query = /* want "local constant query is used once; inline its value" */ `SELECT
+name FROM views`
+	return query
+}
+
+func MultilineRepeated() string {
+	const query = `SELECT
+name FROM views`
+	return query + query
+}
+
+func MultilineNumeric() int {
+	const limit = 1 +
+		2
+	return limit
 }
 
 func MultilineReturnedFromClosure() {
@@ -43,7 +61,7 @@ func PackageMultilineCall() {
 
 func MixedGroupCall() {
 	const (
-		query, suffix = /* want "local constant suffix is used once; inline its value" */ `SELECT
+		query, suffix = `SELECT
 name FROM views`, " ORDER BY name"
 	)
 	consumeQuery(query, suffix)

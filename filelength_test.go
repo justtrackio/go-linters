@@ -11,7 +11,7 @@ import (
 )
 
 func TestFileLength(t *testing.T) {
-	for _, test := range []struct {
+	tests := []struct {
 		name     string
 		plugin   string
 		settings any
@@ -22,7 +22,9 @@ func TestFileLength(t *testing.T) {
 		{"custom", "filelength", map[string]any{"max-lines": 20}, 20},
 		{"bundle-default", "justtrack", nil, 1000},
 		{"bundle-custom", "justtrack", map[string]any{"filelength": map[string]any{"max-lines": 20}}, 20},
-	} {
+	}
+
+	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			testFileLengthLimit(t, test.plugin, test.settings, test.limit)
 		})
@@ -40,7 +42,7 @@ func testFileLengthLimit(t *testing.T, name string, settings any, limit int) {
 
 	// Generate padding so boundary fixtures do not need hundreds of checked-in lines.
 	padding := strings.Repeat("// comment\n\n", (limit-2)/2)
-	header := fmt.Sprintf("package sample // want `file has %d lines [(]limit %d[)]; split by domain responsibility.*extract focused types and compose them explicitly.*keep each type and its methods in one file.*preserve behavior and update callers.*avoid arbitrary file chunks, forwarding-only wrappers, and lint suppressions`\n", limit+1, limit)
+	header := fmt.Sprintf("package sample // want `file has %d lines [(]limit %d[)]; split by domain responsibility.*single-receiver files.*estimated merged size exceeds methodfilecheck max-merged-lines.*keep each type and its methods in one file.*preserve behavior and update callers.*avoid arbitrary file chunks, forwarding-only wrappers, and lint suppressions`\n", limit+1, limit)
 	dir, cleanup, err := analysistest.WriteFiles(map[string]string{
 		"sample/at_limit.go":        "package sample\n\n" + padding,
 		"sample/over_limit.go":      header + padding + "// end\n\n",
@@ -65,13 +67,15 @@ func testFileLengthLimit(t *testing.T, name string, settings any, limit int) {
 }
 
 func TestFileLengthInvalidSettings(t *testing.T) {
-	for _, settings := range []map[string]any{
+	invalidSettings := []map[string]any{
 		{"max-lines": 0},
 		{"max-lines": -1},
 		{"max-lines": "1000"},
 		{"max-lines": 1.5},
 		{"max-line": 1000},
-	} {
+	}
+
+	for _, settings := range invalidSettings {
 		_, err := NewFileLength(settings)
 		require.Error(t, err)
 		_, err = NewJustTrack(map[string]any{"filelength": settings})

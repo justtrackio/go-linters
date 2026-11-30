@@ -62,8 +62,8 @@ func (p *FileLengthPlugin) runFileLength(pass *analysis.Pass) (any, error) {
 		lines := pass.Fset.File(file.Pos()).LineCount()
 		if lines > p.maxLines {
 			pass.Reportf(file.Package, "file has %d lines (limit %d); split by domain responsibility; "+
-				"if one receiver owns multiple responsibilities, extract focused types and compose them explicitly; "+
-				"keep each type and its methods in one file; preserve behavior and update callers; "+
+				"split large receivers into single-receiver files when their estimated merged size exceeds methodfilecheck max-merged-lines; "+
+				"otherwise keep each type and its methods in one file; preserve behavior and update callers; "+
 				"avoid arbitrary file chunks, forwarding-only wrappers, and lint suppressions", lines, p.maxLines)
 		}
 	}

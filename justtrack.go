@@ -12,11 +12,17 @@ func init() {
 }
 
 type justTrackSettings struct {
-	FileLength fileLengthSettings `json:"filelength"`
+	MultilineLiteral  multilineLiteralSettings  `json:"multilineliteral"`
+	MultilineCallArgs multilineCallArgsSettings `json:"multilinecallargs"`
+	FileLength        fileLengthSettings        `json:"filelength"`
+	MethodFileCheck   methodFileSettings        `json:"methodfilecheck"`
 }
 
 type JustTrackPlugin struct {
-	fileLengthSettings fileLengthSettings
+	multilineLiteralSettings  multilineLiteralSettings
+	multilineCallArgsSettings multilineCallArgsSettings
+	fileLengthSettings        fileLengthSettings
+	methodFileSettings        methodFileSettings
 }
 
 func NewJustTrack(rawSettings any) (register.LinterPlugin, error) {
@@ -31,7 +37,24 @@ func NewJustTrack(rawSettings any) (register.LinterPlugin, error) {
 		return nil, err
 	}
 
-	return &JustTrackPlugin{fileLengthSettings: settings.FileLength}, nil
+	if _, err = NewMethodFileCheck(settings.MethodFileCheck); err != nil {
+		return nil, err
+	}
+
+	if _, err = NewMultilineLiteral(settings.MultilineLiteral); err != nil {
+		return nil, err
+	}
+
+	if _, err = NewMultilineCallArgs(settings.MultilineCallArgs); err != nil {
+		return nil, err
+	}
+
+	return &JustTrackPlugin{
+		fileLengthSettings:        settings.FileLength,
+		methodFileSettings:        settings.MethodFileCheck,
+		multilineLiteralSettings:  settings.MultilineLiteral,
+		multilineCallArgsSettings: settings.MultilineCallArgs,
+	}, nil
 }
 
 func (*JustTrackPlugin) GetLoadMode() string {
@@ -45,14 +68,25 @@ func (p *JustTrackPlugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
 
 	constructors := []func(any) (register.LinterPlugin, error){
 		NewConstLocal,
-		func(_ any) (register.LinterPlugin, error) { return NewFileLength(p.fileLengthSettings) },
+		func(_ any) (register.LinterPlugin, error) {
+			return NewFileLength(p.fileLengthSettings)
+		},
 		NewNoAnonStruct,
 		NewNoGroupedParams,
 		NewFuncMethod,
 		NewInTest,
-		NewMethodFileCheck,
+		func(_ any) (register.LinterPlugin, error) {
+			return NewMethodFileCheck(p.methodFileSettings)
+		},
 		NewDeclFileCheck,
 		NewMultilineBlock,
+		func(_ any) (register.LinterPlugin, error) {
+			return NewMultilineCallArgs(p.multilineCallArgsSettings)
+		},
+		NewMultilineIfInit,
+		func(_ any) (register.LinterPlugin, error) {
+			return NewMultilineLiteral(p.multilineLiteralSettings)
+		},
 		NewMultilineStringArg,
 		NewMethodOrder,
 		NewGosoLogger,

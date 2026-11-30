@@ -2,6 +2,7 @@ package linters
 
 import (
 	"go/ast"
+	"go/constant"
 	"go/token"
 	"go/types"
 
@@ -13,7 +14,7 @@ func init() {
 	register.Plugin("constlocal", NewConstLocal)
 }
 
-// ConstLocalPlugin keeps private constants with their sole function owner.
+// ConstLocalPlugin keeps private multiline string constants with their sole function owner.
 type ConstLocalPlugin struct{}
 
 func NewConstLocal(_ any) (register.LinterPlugin, error) {
@@ -27,12 +28,18 @@ func (*ConstLocalPlugin) GetLoadMode() string {
 func (*ConstLocalPlugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
 	return []*analysis.Analyzer{{
 		Name: "constlocal",
-		Doc:  "reports function-owned package constants and local constants used once",
+		Doc:  "reports function-owned package multiline strings and single-use local multiline strings",
 		Run:  runConstLocal,
 	}}, nil
 }
 
+type localConstantGroup struct {
+	owner   *ast.FuncDecl
+	blocked bool
+}
+
 type localConstant struct {
+	group        *localConstantGroup
 	name         *ast.Ident
 	owner        *ast.FuncDecl
 	blocked      bool
@@ -51,10 +58,25 @@ func runConstLocal(pass *analysis.Pass) (any, error) {
 	}
 
 	for _, constant := range ordered {
+		if constant.local {
+			continue
+		}
+
+		group := constant.group
+		if constant.blocked || (group.owner != nil && constant.owner != nil && group.owner != constant.owner) {
+			group.blocked = true
+		}
+
+		if constant.owner != nil {
+			group.owner = constant.owner
+		}
+	}
+
+	for _, constant := range ordered {
 		switch {
-		case constant.local && constant.uses == 1 && !constant.callArgument:
+		case constant.local && constant.uses == 1 && constant.multiline && !constant.callArgument:
 			pass.Reportf(constant.name.Pos(), "local constant %s is used once; inline its value", constant.name.Name)
-		case !constant.local && !constant.blocked && constant.owner != nil:
+		case !constant.local && constant.multiline && !constant.group.blocked && constant.owner != nil:
 			pass.Reportf(constant.name.Pos(), "constant %s is used only by function %s; move it into that function", constant.name.Name, constant.owner.Name.Name)
 		}
 	}
@@ -65,8 +87,8 @@ func runConstLocal(pass *analysis.Pass) (any, error) {
 func collectLocalConstantUses(pass *analysis.Pass, file *ast.File, decl ast.Decl, constants map[types.Object]*localConstant) {
 	owner, _ := decl.(*ast.FuncDecl)
 	ast.PreorderStack(decl, nil, func(node ast.Node, stack []ast.Node) bool {
-		var id *ast.Ident
 		var ok bool
+		var id *ast.Ident
 
 		if id, ok = node.(*ast.Ident); !ok {
 			return true
@@ -123,6 +145,7 @@ func collectLocalConstants(pass *analysis.Pass) (map[types.Object]*localConstant
 				return true
 			}
 
+			ownership := &localConstantGroup{}
 			for _, constant := range localConstantValues(pass, group) {
 				object := pass.TypesInfo.Defs[constant.name]
 
@@ -131,6 +154,7 @@ func collectLocalConstants(pass *analysis.Pass) (map[types.Object]*localConstant
 					continue
 				}
 
+				constant.group = ownership
 				constant.local = local
 				constants[object] = constant
 				ordered = append(ordered, constant)
@@ -154,9 +178,10 @@ func localConstantValues(pass *analysis.Pass, group *ast.GenDecl) []*localConsta
 		for i, name := range value.Names {
 			if name.Name != "_" {
 				expr := value.Values[i]
+				object := pass.TypesInfo.Defs[name].(*types.Const)
 				constants = append(constants, &localConstant{
 					name:      name,
-					multiline: pass.Fset.PositionFor(expr.Pos(), false).Line != pass.Fset.PositionFor(expr.End(), false).Line,
+					multiline: object.Val().Kind() == constant.String && pass.Fset.PositionFor(expr.Pos(), false).Line != pass.Fset.PositionFor(expr.End(), false).Line,
 				})
 			}
 		}

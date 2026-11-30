@@ -1,6 +1,6 @@
 # go-linters
 
-Custom golangci-lint bundle containing the `constlocal`, `filelength`, `declfilecheck`, `funcmethod`, `gosologger`, `intest`, `iferrinline`, `methodfilecheck`, `multilineblock`, `multilinestringarg`, `noanonstruct`, `nogroupedparams`, `okinline`, `methodorder`, and `varorder` analyzers.
+Custom golangci-lint bundle containing the `constlocal`, `filelength`, `declfilecheck`, `funcmethod`, `gosologger`, `intest`, `iferrinline`, `methodfilecheck`, `multilineblock`, `multilinecallargs`, `multilineifinit`, `multilinestringarg`, `noanonstruct`, `nogroupedparams`, `okinline`, `methodorder`, and `varorder` analyzers.
 
 ## Install with mise
 
@@ -72,12 +72,14 @@ New releases can introduce lint failures on unchanged branches.
 | `iferrinline` | **Yes**, when a safe fix can be generated |
 | `methodfilecheck` | No |
 | `multilineblock` | **Yes** |
+| `multilinecallargs` | **Yes**, for calls outside `if` initializers |
+| `multilineifinit` | **Yes**, for short calls that can be collapsed without moving comments |
 | `multilinestringarg` | No |
 | `noanonstruct` | No |
-| `nogroupedparams` | No |
+| `nogroupedparams` | **Yes**, when the parameter type can be copied without duplicating comments |
 | `okinline` | **Yes**, when a safe fix can be generated |
-| `methodorder` | No |
-| `varorder` | No |
+| `methodorder` | **Yes**, for safe moves within a file |
+| `varorder` | **Yes**, for blank-line changes and safe declaration moves |
 
 Apply supported fixes by running the custom binary with `--fix`:
 
@@ -94,17 +96,26 @@ Requires a separate type for each input parameter. Write
 The rule checks functions, methods, closures, interfaces, and function types,
 including test files. It reports each group once, including groups with blank
 parameter names. Generated files are excluded. Named return values, type
-parameters, and struct fields are unchanged. The rule offers no autofix.
+parameters, and struct fields are unchanged. The autofix adds the shared type
+after each parameter name. Types with internal comments require a manual edit.
 The `justtrack` plugin includes this rule. Keep `gocritic.paramTypeCombine`
 disabled because it requires the opposite style.
 
 ### varorder
+
+When a function, method, or closure starts with `const` and `var` declarations,
+put the constants first and leave one blank line before the variables.
+The blank line is optional when the section contains exactly one constant and one variable,
+each declared on a single line.
+Leave one blank line between the opening variables and the first statement that follows.
 
 Consecutive local `var` declarations must put `ok` first, followed by `err`,
 followed by other variables. If `ok` is absent, `err` comes first.
 Other variables can remain in any order.
 
 ```go
+const batchSize = 50
+
 var ok bool
 var err error
 var managerRepository domain.ManagerRepositoryReadOnly
@@ -113,12 +124,12 @@ var businessUnitRepository domain.BusinessUnitRepositoryReadOnly
 
 The rule also checks grouped declarations, names within one declaration,
 nested blocks, switch cases, select cases, and test files.
-Comments and blank lines do not separate consecutive declarations.
-A statement other than a `var` declaration starts a new sequence.
+Comments and blank lines do not separate consecutive variables.
+A statement other than a `var` declaration starts a new variable sequence.
 Package variables, short declarations (`:=`), and generated files are excluded.
 The rule checks names regardless of their types or initializers.
-It offers no autofix because moving declarations can change initialization
-order or variable scope. The `justtrack` plugin includes this rule.
+Autofix adjusts spacing and moves declarations when it can preserve name binding,
+initializer order, and comments. The `justtrack` plugin includes this rule.
 
 ## Build and check the bundle
 
@@ -366,16 +377,22 @@ compile the affected production and test packages before committing them.
 
 ## constlocal
 
-Reports a private package-level constant when all its references are inside one function or method.
+Reports a private package-level string constant whose initializer spans several source lines
+when all its references are inside one function or method.
 The number of references does not matter. Nested closures belong to their enclosing function.
 References are checked across files in the analyzed package variant. Uses outside function bodies prevent a report.
 Test references count when test files are included in that variant; a production-only variant cannot see them.
 
-Move the constant into its owning function. If it has one reference, use its value directly instead:
+Related constants declared in one `const (...)` block stay together at package scope when the checked private constants
+span multiple functions or one is referenced outside a function body. A block used only by one
+function is still reported. Separate declarations are checked independently.
+
+Move the constant into its owning function:
 
 ```go
 // Before
-const query = `SELECT name FROM views`
+const query = `SELECT
+name FROM views`
 
 func List() string {
     return query
@@ -383,14 +400,17 @@ func List() string {
 
 // After
 func List() string {
-    return `SELECT name FROM views`
+    const query = `SELECT
+name FROM views`
+    return query
 }
 ```
 
-Local constants with exactly one reference are also reported: inline their value at that reference.
-An exception applies when the initializer spans several source lines and the reference is in a call argument.
-Keep these constants local so multiline SQL does not interrupt the call's argument list.
-This includes raw strings combined with quoted string fragments. Single-line strings containing `\n` still qualify for inlining.
+Local string constants whose initializers span several source lines and have exactly one reference are also reported:
+inline their value at that reference, unless the reference is in a call argument.
+Keep call-argument constants local so multiline SQL does not interrupt the call's argument list.
+This includes raw strings combined with quoted string fragments. Single-line strings containing `\n`,
+numbers, and other non-string constants are not reported by either check.
 Local constants used several times remain valid, including references from nested closures.
 
 Exported package constants, explicitly typed constants, unused constants, generated declarations,
@@ -408,12 +428,44 @@ recursive type groups, so a helper type used by another helper type inherits its
 ultimate users. References within the declaration itself do not establish ownership.
 Unused declarations are left to `unused`.
 
+Exported types referenced in exported function or method signatures stay in their
+current file. Dependencies inherit the local ownership of containing types that
+stay, including unused types and types with multiple production users. This keeps
+public schemas such as `Metadata`, `StreamMetadata`, and `StreamConsumerMetadata`
+together without a filename convention. Use only in a function body does not
+establish public-signature protection.
+
+Linked schema structs stay together regardless of the filename or their callers.
+A schema group has a root struct that references another nonempty struct in the
+same file, and is not itself referenced by another nonempty struct in that file.
+The root and its dependencies inherit local ownership. Field tags are not required.
+Single structs, unrelated declarations in the same file, groups split across files,
+and recursive groups without a root do not receive this exception.
+
+Constructor maps stay with their local implementations when every value is a
+constructor function declared in the same file and there are at least two distinct
+constructors. Their factory types inherit this local ownership. Constructors may
+instead live in other files of the same package when the map, its named factory
+type, and the named interface returned by that factory are declared together.
+This preserves shared interface, factory, and registration groups such as
+`context_handler.go`. Every entry must be a direct constructor reference, with at
+least two distinct constructors. Single constructors, repeated entries for one
+constructor, and groups split across files do not receive this exception.
+Constructor names and result types follow the same rules as `methodfilecheck`.
+
+A named function type also stays with its implementations when a production slice,
+array, or map literal registers at least two distinct functions declared in the
+type's file. The collection can be inside another file's function or initializer.
+Only direct function references count; duplicate entries, closures, function
+variables, and registrations split across separate literals do not establish this
+ownership. Functions from other files do not count toward the minimum.
+
 A file containing multiple package types is treated as a type collection only
 when its filename contains `types`, for example `request_types.go`. No declarations
 in a type collection are reported. A single type is checked even in `types.go`.
 
-Test references do not establish production ownership. Exported types are checked
-in the same way as unexported types. Functions and methods establish ownership in
+Test references do not establish production ownership. Exported types used only
+by implementation code are checked like unexported types. Functions and methods establish ownership in
 their own file, preserving the receiver placement enforced by `methodfilecheck`.
 Independent constant specs are checked separately. Constant blocks containing implicit
 expressions or the built-in `iota` are considered as a unit to preserve their positional semantics. Multi-name
@@ -446,9 +498,25 @@ linters:
 
 **Autofix: No.**
 
-Keeps receiver types and their methods in the same file. Each method in a
-different file is reported. Within the type's file, the
-first method must follow the type declaration with only constructors in between.
+Keeps receiver types and their methods in the same file unless their estimated
+merged size exceeds `max-merged-lines` (default: 1000). At or below the limit,
+each method in a different file is reported. Above the limit, additional files
+are allowed when all their methods belong to one receiver type. Pointer and
+value receivers count as the same type. Supporting types and package functions
+are allowed in these files.
+
+The estimate includes the receiver declaration, constructors, methods, attached
+documentation and comments inside declarations, one blank line between declarations,
+a package clause, and one deduplicated parenthesized import block for imports
+used by those declarations. Physical source lines are used. Unrelated declarations
+and package helpers are excluded. This is an estimate, not a simulated merge.
+Only non-generated files selected for the analysis contribute.
+
+`max-merged-lines` must be a positive integer. The `justtrack` bundle accepts it
+under `methodfilecheck`, for example `methodfilecheck: {max-merged-lines: 1000}`.
+
+Within the receiver's file, the first method must follow the type declaration
+with only constructors in between.
 A constructor is a package function named with a `New`, `Provide`, `Create`, or
 `Build` prefix, exported or unexported, whose first result is the receiver type
 or a pointer to it, alone or alongside a final error.
@@ -486,8 +554,8 @@ requirement is waived when either the type's file or the method's file contains 
 are checked, and generated files are skipped. Only files selected by the current
 build tags and platform participate in the check.
 
-No automatic fix is offered. Move declarations to keep the type, constructors,
-and method groups together.
+No automatic fix is offered. Merge methods into the receiver file at or below
+the limit. Above the limit, use cohesive files with one receiver type each.
 
 Enable it after rebuilding the custom binary with `golangci-lint custom -v`:
 
@@ -501,6 +569,8 @@ linters:
         type: module
         description: keeps receiver types, constructors, and contiguous method blocks in the same file
         original-url: github.com/justtrackio/go-linters
+        settings:
+          max-merged-lines: 1000
 ```
 
 ## multilineblock
@@ -568,6 +638,64 @@ linters:
 ```
 
 Run `golangci-lint run --fix` with the custom binary to insert the blank lines.
+
+## multilinecallargs
+
+Calls with two or more arguments can keep the argument list on one line.
+When the list spans multiple lines, put each argument on its own line and
+keep the opening and closing parentheses on separate lines from the arguments.
+If the last argument is a multiline function or composite literal, all
+arguments may start on the opening parenthesis line and the call may close
+with `})`.
+An expanded variadic slice may follow a composite literal on the same line
+as its closing brace.
+The last argument may also be a call with a multiline function or composite
+literal in one of these layouts. This applies one level deep when both calls
+open and close on the same lines as the literal.
+The last argument may also be a nested call with two or more arguments
+between its opening and closing parenthesis lines. Both calls must open and
+close on the same lines. The rule checks the layout of the inner arguments
+on the inner call. When fixing the inner call makes this layout valid, the
+autofix keeps the outer call on the shared parenthesis lines.
+The autofix prefers grouping individual variadic arguments when all of them are
+composite literals and the slice type can be written without changing inference.
+Other calls can join their arguments when the result fits within 240 characters
+and the call contains no comments. When a call needs to wrap, the fix puts each
+argument on its own line and groups variadic arguments when safe. The diagnostic
+shows the slice form to use, such as `[]any{...}...` for `fmt.Sprintf`.
+When the fixed arguments and slice opening fit on the call's opening line,
+the fix keeps them there and closes the call with `}...)`.
+Set `nested-call-max-length` to wrap single-line outer calls that have at least
+two calls as arguments. The limit counts the source line through the outer
+call's closing parenthesis. The fix puts each argument on its own line and
+preserves individual variadic arguments and comments. The default `0` disables
+this check. Set it under `multilinecallargs.settings` or under
+`justtrack.settings.multilinecallargs` in the custom linter configuration.
+Calls inside an `if` initializer are handled by `multilineifinit`.
+An argument can itself span several lines. When extracting a single-line string
+literal lets both the call statement and a new local constant fit within 240
+characters, the autofix prefers extraction. It uses the parameter name, or
+`text` for an unnamed or variadic argument, and adds a suffix to avoid collisions.
+The `lll` linter applies its configured line length limit to the result.
+
+```go
+call(first, second, third)
+
+call(
+	first,
+	second,
+	third,
+)
+```
+
+Generated files are skipped. The `justtrack` bundle includes this rule.
+
+## multilineifinit
+
+Requires function call expressions in `if` initializers to fit on one source
+line. The autofix joins short calls with single-line arguments when the result
+fits within 240 characters and the call contains no comments. Name long
+arguments or move the call before the `if` if it needs several lines.
 
 ## noanonstruct
 
@@ -667,8 +795,6 @@ linters:
 
 ## methodorder
 
-**Autofix: No.**
-
 Requires methods to appear after their receiver type when that type is declared
 in the same file. Go permits either order; this rule enforces declaration order
 as a style convention. Pointer, value, and generic receivers are checked,
@@ -692,8 +818,9 @@ func (s *QueueService[T, F]) PurgeJobs() {} // reported
 type QueueService[T any, F any] struct{}
 ```
 
-Move the method and its comments below the type declaration to resolve the
-diagnostic. No automatic fix is offered.
+The autofix moves the declaration and its attached comments after the receiver
+type and caller as required. Declarations with compiler directives or shared
+source lines require a manual edit.
 
 Enable it after rebuilding the custom binary with `golangci-lint custom -v`:
 
@@ -808,17 +935,19 @@ lines. Test files are checked; generated files are skipped. The diagnostic is
 attached to the package declaration:
 
 ```text
-file has 1200 lines (limit 1000); split by domain responsibility; if one receiver owns multiple responsibilities, extract focused types and compose them explicitly; keep each type and its methods in one file; preserve behavior and update callers; avoid arbitrary file chunks, forwarding-only wrappers, and lint suppressions
+file has 1200 lines (limit 1000); split by domain responsibility; split large receivers into single-receiver files when their estimated merged size exceeds methodfilecheck max-merged-lines; otherwise keep each type and its methods in one file; preserve behavior and update callers; avoid arbitrary file chunks, forwarding-only wrappers, and lint suppressions
 ```
 
 Choose cohesive domain responsibilities and give the resulting files meaningful names.
-If a large receiver combines several responsibilities, extract a focused type for
-each responsibility and compose those types explicitly. Keep each type and its
-methods in one file to satisfy `methodfilecheck`. For example, a worker can retain
-scheduling and delegate Git operations to a worktree type. Update callers to use
-the extracted types directly. Preserve validation, error handling, resource
-ownership, and operation ordering. Avoid forwarding-only wrappers and lint
-suppressions used only to satisfy the line limit.
+If a receiver's estimated merged size exceeds `methodfilecheck`'s
+`max-merged-lines`, split its methods into cohesive files with one receiver type
+per additional file. Otherwise keep the receiver and its methods together.
+Set `filelength.max-lines` and `methodfilecheck.max-merged-lines` to the same value
+in most projects; the former counts actual file lines and the latter estimates
+only the declarations that belong to a receiver. Extract focused types when that
+improves the design. Preserve validation, error handling, resource ownership, and
+operation ordering. Avoid forwarding-only wrappers and lint suppressions used
+only to satisfy the line limit.
 The rule measures size; it does not infer responsibilities or validate the split.
 There is no autofix. The `justtrack` bundle includes this rule.
 

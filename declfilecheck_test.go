@@ -12,5 +12,5 @@ func TestDeclFileCheck(t *testing.T) {
 	require.NoError(t, err)
 	analyzers, err := plugin.BuildAnalyzers()
 	require.NoError(t, err)
-	analysistest.Run(t, testdataDir(t), analyzers[0], "testlintdata/declfilecheck", "testlintdata/declfilecollection")
+	analysistest.Run(t, testdataDir(t), analyzers[0], "testlintdata/declfilecheck", "testlintdata/declfilecollection", "testlintdata/declfileregistry", "testlintdata/declfileschema", "testlintdata/declfilecallbacks", "testlintdata/declfilecontracts")
 }

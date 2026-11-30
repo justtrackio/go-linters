@@ -1,15 +1,20 @@
 package constlocal
 
-const query = `SELECT name FROM views`                                 // want "constant query is used only by function List"
-const order = " ORDER BY name"                                         // want "constant order is used only by function List"
-const tasks = `SELECT * FROM task_runs WHERE ` + "`DATABASE`" + ` = ?` // want "constant tasks is used only by function Tasks"
-const repeated = "repeated"                                            // want "constant repeated is used only by function Repeat"
-const crossFile = "other file"                                         // want "constant crossFile is used only by function CrossFile"
-const closure = "closure"                                              // want "constant closure is used only by function Closure"
-const numeric = 100                                                    // want "constant numeric is used only by function Limit"
+const query = /* want "constant query is used only by function List" */ `SELECT
+name FROM views`
+const order = " ORDER BY name"
+const tasks = /* want "constant tasks is used only by function Tasks" */ `SELECT
+* FROM task_runs WHERE ` + "`DATABASE`" + ` = ?`
+const repeated = /* want "constant repeated is used only by function Repeat" */ `repeated
+value`
+const crossFile = /* want "constant crossFile is used only by function CrossFile" */ `other file
+value`
+const closure = /* want "constant closure is used only by function Closure" */ `closure
+value`
+const numeric = 100
 
 const (
-	first, second = "first", "second" // want "constant first is used only by function Pair" "constant second is used only by function Pair"
+	first, second = "first", "second"
 )
 
 func List() string {
@@ -38,15 +43,18 @@ func Pair() string {
 	return first + second
 }
 
-const shared = "shared"
-const initializer = "initializer"
+const shared = `shared
+value`
+const initializer = `initializer
+value`
 const dependency = "dependency"
-const derived = dependency + "!" // want "constant derived is used only by function Boundaries"
+const derived = dependency + "!"
 const signature = 2
 const Exported = "public"
 const typed string = "typed"
 const unused = "unused"
-const fromGenerated = "generated user"
+const fromGenerated = `generated user
+value`
 
 var initialized = initializer
 
@@ -61,7 +69,7 @@ const (
 )
 
 func Boundaries(_ [signature]int) string {
-	const local = "local" // want "local constant local is used once; inline its value"
+	const local = "local"
 	return shared + initializer + derived + Exported + typed + local + fromGenerated + explicit + implicit
 }
 
@@ -73,10 +81,11 @@ func Numbers() int {
 	return zero + one
 }
 
-const shadowed = "package" // want "constant shadowed is used only by function PackageValue"
+const shadowed = /* want "constant shadowed is used only by function PackageValue" */ `package
+value`
 
 func Shadowed() string {
-	const shadowed = "local" // want "local constant shadowed is used once; inline its value"
+	const shadowed = "local"
 	return shadowed
 }
 
@@ -84,6 +93,7 @@ func PackageValue() string {
 	return shadowed
 }
 
-const literalInitializer = "initializer closure"
+const literalInitializer = `initializer closure
+value`
 
 var factory = func() string { return literalInitializer }

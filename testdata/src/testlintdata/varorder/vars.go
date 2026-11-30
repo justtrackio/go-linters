@@ -8,12 +8,14 @@ func Repositories() {
 	var managerRepository any
 	var businessUnitRepository any
 	var err error // want "var declarations must put ok first"
+
 	_, _, _ = managerRepository, businessUnitRepository, err
 }
 
 func Reversed() {
 	var err error
 	var ok bool // want "var declarations must put ok first"
+
 	_, _ = err, ok
 }
 
@@ -23,6 +25,7 @@ func BothLate() {
 	// Comments and blank lines do not start a new declaration sequence.
 	var err error // want "var declarations must put ok first"
 	var ok bool   // want "var declarations must put ok first"
+
 	_, _, _ = value, err, ok
 }
 
@@ -30,6 +33,7 @@ func Valid() {
 	var ok bool
 	var err error
 	var z, a int
+
 	_, _, _, _ = ok, err, z, a
 
 	{
@@ -56,6 +60,7 @@ func Grouped() {
 		ok    bool  // want "var declarations must put ok first"
 		err   error // want "var declarations must put ok first"
 	)
+
 	_, _, _ = value, ok, err
 }
 
@@ -65,22 +70,26 @@ func Mixed() {
 		ok    bool // want "var declarations must put ok first"
 		value int
 	)
+
 	_, _, _ = err, ok, value
 }
 
 func MultipleNames() {
 	var value, err, ok any // want "var declarations must put ok first" "var declarations must put ok first"
+
 	_, _, _ = value, err, ok
 }
 
 func Initialized() {
 	var value = 1
 	var err = any(value) // want "var declarations must put ok first"
+
 	_, _ = value, err
 }
 
 func SeparateRuns() {
 	var value int
+
 	_ = value
 	var err error
 	var ok bool // want "var declarations must put ok first"
@@ -103,6 +112,7 @@ func ValidGrouped() {
 		err  error
 		z, a int
 	)
+
 	_, _, _, _ = ok, err, z, a
 }
 
@@ -115,6 +125,7 @@ func Nested() {
 	closure := func() {
 		var value int
 		var ok bool // want "var declarations must put ok first"
+
 		_, _ = value, ok
 	}
 	closure()
@@ -140,4 +151,8 @@ func ShortDeclarations() {
 	err := any(value)
 	ok := true
 	_, _, _ = value, err, ok
+}
+
+func DeclarationsOnly() {
+	var _ int
 }

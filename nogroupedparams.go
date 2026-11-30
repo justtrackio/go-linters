@@ -31,23 +31,47 @@ func (p *NoGroupedParamsPlugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
 }
 
 func runNoGroupedParams(pass *analysis.Pass) (any, error) {
+	var err error
+	var source styleSource
+
 	for _, file := range pass.Files {
 		if ast.IsGenerated(file) {
 			continue
 		}
 
-		ast.Inspect(file, func(node ast.Node) bool {
-			if fn, ok := node.(*ast.FuncType); ok && fn.Params != nil {
-				for _, field := range fn.Params.List {
-					if len(field.Names) > 1 {
-						pass.Reportf(field.Pos(), "grouped parameters: declare a separate type for each parameter")
-					}
-				}
-			}
+		if source, err = newStyleSource(pass, file); err != nil {
+			return nil, err
+		}
 
-			return true
-		})
+		for node := range ast.Preorder(file) {
+			if fn, ok := node.(*ast.FuncType); ok && fn.Params != nil {
+				checkGroupedParameters(pass, source, fn.Params)
+			}
+		}
 	}
 
 	return nil, nil
+}
+
+func checkGroupedParameters(pass *analysis.Pass, source styleSource, params *ast.FieldList) {
+	for _, field := range params.List {
+		if len(field.Names) > 1 {
+			reportStyleFix(pass, field.Pos(), "grouped parameters: declare a separate type for each parameter", ungroupParameterEdits(source, field))
+		}
+	}
+}
+
+func ungroupParameterEdits(source styleSource, field *ast.Field) []analysis.TextEdit {
+	if source.hasComment(field.Type.Pos(), field.Type.End()) {
+		return nil
+	}
+
+	parameterType := []byte(" " + string(source.text(field.Type.Pos(), field.Type.End())))
+	edits := make([]analysis.TextEdit, 0, len(field.Names)-1)
+
+	for _, name := range field.Names[:len(field.Names)-1] {
+		edits = append(edits, analysis.TextEdit{Pos: name.End(), End: name.End(), NewText: parameterType})
+	}
+
+	return edits
 }
