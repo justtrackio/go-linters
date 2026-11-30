@@ -15,7 +15,7 @@ func init() {
 	register.Plugin("declfilecheck", NewDeclFileCheck)
 }
 
-// DeclFileCheckPlugin places private declarations with their production users.
+// DeclFileCheckPlugin places declarations with their production users.
 type DeclFileCheckPlugin struct{}
 
 func NewDeclFileCheck(_ any) (register.LinterPlugin, error) {
@@ -29,28 +29,126 @@ func (*DeclFileCheckPlugin) GetLoadMode() string {
 func (*DeclFileCheckPlugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
 	return []*analysis.Analyzer{{
 		Name: "declfilecheck",
-		Doc:  "reports private types, constants, and variables owned by one other production file",
+		Doc:  "reports types and private constants and variables owned by one other production file",
 		Run:  runDeclFileCheck,
 	}}, nil
 }
 
 type fileDeclaration struct {
-	file    *ast.File
-	nodes   []ast.Node
-	names   []*ast.Ident
-	kind    token.Token
-	movable bool
-	owners  map[*ast.File]bool
-	users   map[*fileDeclaration]bool
+	file   *ast.File
+	nodes  []ast.Node
+	names  []*ast.Ident
+	kind   token.Token
+	owners map[*ast.File]bool
+	users  map[*fileDeclaration]bool
 }
 
 func runDeclFileCheck(pass *analysis.Pass) (any, error) {
 	declarations, objects := collectFileDeclarations(pass)
 	collectFileDeclarationOwners(pass, declarations, objects)
+	keepConstructorRegistries(pass, declarations, objects)
+	keepSchemaTypeGroups(declarations)
+	propagateFileDeclarationOwners(declarations)
+	keepRetainedTypeDependencies(pass, declarations)
 	propagateFileDeclarationOwners(declarations)
 	reportFileDeclarations(pass, declarations)
 
 	return nil, nil
+}
+
+func keepConstructorRegistries(pass *analysis.Pass, declarations []*fileDeclaration, objects map[types.Object]*fileDeclaration) {
+	for _, declaration := range declarations {
+		if declaration.kind != token.VAR {
+			continue
+		}
+
+		for _, node := range declaration.nodes {
+			spec := node.(*ast.ValueSpec)
+			if len(spec.Names) != 1 || len(spec.Values) != 1 {
+				continue
+			}
+
+			if constructorRegistry(pass, declaration.file, spec.Values[0], objects) {
+				// Local ownership also keeps the registry's factory type here.
+				declaration.owners[declaration.file] = true
+			}
+		}
+	}
+}
+
+func constructorRegistry(pass *analysis.Pass, file *ast.File, value ast.Expr, objects map[types.Object]*fileDeclaration) bool {
+	var ok bool
+	var literal *ast.CompositeLit
+	var registry *types.Map
+
+	if literal, ok = ast.Unparen(value).(*ast.CompositeLit); !ok {
+		return false
+	}
+
+	if registry, ok = pass.TypesInfo.TypeOf(literal).Underlying().(*types.Map); !ok {
+		return false
+	}
+
+	if _, ok = registry.Elem().Underlying().(*types.Signature); !ok {
+		return false
+	}
+
+	shared := sharedInterfaceRegistry(file, registry.Elem(), objects)
+	constructors := make(map[*types.Func]bool)
+
+	for _, element := range literal.Elts {
+		var entry *ast.KeyValueExpr
+		var name *ast.Ident
+
+		if entry, ok = element.(*ast.KeyValueExpr); !ok {
+			return false
+		}
+
+		if name, ok = ast.Unparen(entry.Value).(*ast.Ident); !ok {
+			return false
+		}
+
+		constructor, ok := pass.TypesInfo.Uses[name].(*types.Func)
+		if !ok || constructor.Pkg() != pass.Pkg ||
+			(!shared && (constructor.Pos() < file.Pos() || constructor.Pos() > file.End())) ||
+			constructor.Type().(*types.Signature).Recv() != nil || constructorResult(constructor) == nil {
+			return false
+		}
+
+		constructors[constructor] = true
+	}
+
+	return len(constructors) > 1
+}
+
+func sharedInterfaceRegistry(file *ast.File, factory types.Type, objects map[types.Object]*fileDeclaration) bool {
+	var ok bool
+	var named *types.Named
+	var signature *types.Signature
+
+	if named, ok = types.Unalias(factory).(*types.Named); !ok {
+		return false
+	}
+
+	if declaration := objects[named.Obj()]; declaration == nil || declaration.file != file {
+		return false
+	}
+
+	if signature, ok = named.Underlying().(*types.Signature); !ok || signature.Results().Len() == 0 {
+		return false
+	}
+
+	if named, ok = types.Unalias(signature.Results().At(0).Type()).(*types.Named); !ok {
+		return false
+	}
+
+	if _, ok = named.Underlying().(*types.Interface); !ok {
+		return false
+	}
+
+	declaration := objects[named.Obj()]
+
+	return declaration != nil && declaration.file == file
 }
 
 func collectFileDeclarationOwners(pass *analysis.Pass, declarations []*fileDeclaration, objects map[types.Object]*fileDeclaration) {
@@ -68,11 +166,14 @@ func collectFileDeclarationOwners(pass *analysis.Pass, declarations []*fileDecla
 		}
 
 		for _, decl := range file.Decls {
-			var group *ast.GenDecl
 			var ok bool
+			var group *ast.GenDecl
 
 			if group, ok = decl.(*ast.GenDecl); !ok {
 				collectFileDeclarationUses(pass, decl, file, nil, objects)
+				if fn, ok := decl.(*ast.FuncDecl); ok && fn.Name.IsExported() {
+					keepPublicSignatureTypes(pass, fn.Type, objects)
+				}
 
 				continue
 			}
@@ -80,6 +181,61 @@ func collectFileDeclarationOwners(pass *analysis.Pass, declarations []*fileDecla
 			for _, spec := range group.Specs {
 				collectFileDeclarationUses(pass, spec, file, nodes[spec], objects)
 			}
+		}
+	}
+}
+
+func keepPublicSignatureTypes(pass *analysis.Pass, signature *ast.FuncType, objects map[types.Object]*fileDeclaration) {
+	ast.Inspect(signature, func(node ast.Node) bool {
+		if name, ok := node.(*ast.Ident); ok && name.IsExported() {
+			if declaration := objects[pass.TypesInfo.Uses[name]]; declaration != nil && declaration.kind == token.TYPE {
+				declaration.owners[declaration.file] = true
+			}
+		}
+
+		return true
+	})
+}
+
+func keepSchemaTypeGroups(declarations []*fileDeclaration) {
+	schemas := make(map[*fileDeclaration]bool)
+	for _, declaration := range declarations {
+		if declaration.kind != token.TYPE {
+			continue
+		}
+
+		structure, ok := declaration.nodes[0].(*ast.TypeSpec).Type.(*ast.StructType)
+		if ok && len(structure.Fields.List) > 0 {
+			schemas[declaration] = true
+		}
+	}
+
+	nested := make(map[*fileDeclaration]bool)
+	for declaration := range schemas {
+		for user := range declaration.users {
+			if schemas[user] && user.file == declaration.file {
+				nested[declaration] = true
+			}
+		}
+	}
+
+	for declaration := range schemas {
+		for user := range declaration.users {
+			if schemas[user] && !nested[user] && user.file == declaration.file {
+				// A root with a nonempty nested struct anchors the schema and its dependencies.
+				user.owners[user.file] = true
+			}
+		}
+	}
+}
+
+func keepRetainedTypeDependencies(pass *analysis.Pass, declarations []*fileDeclaration) {
+	collections := typeCollections(pass, declarations)
+
+	for _, declaration := range declarations {
+		if declaration.kind == token.TYPE && fileDeclarationDestination(pass, declaration, collections) == nil {
+			// Retained containing types anchor their dependencies before ownership propagates again.
+			declaration.owners[declaration.file] = true
 		}
 	}
 }
@@ -103,40 +259,48 @@ func propagateFileDeclarationOwners(declarations []*fileDeclaration) {
 }
 
 func reportFileDeclarations(pass *analysis.Pass, declarations []*fileDeclaration) {
-	collections := sharedTypeCollections(declarations)
+	collections := typeCollections(pass, declarations)
 
 	for _, declaration := range declarations {
-		if !declaration.movable || collections[declaration.file] || len(declaration.owners) != 1 {
+		owner := fileDeclarationDestination(pass, declaration, collections)
+		if owner == nil {
 			continue
 		}
 
-		for owner := range declaration.owners {
-			if owner == declaration.file || ast.IsGenerated(owner) || declarationFileGuarded(pass, owner) {
-				continue
-			}
-
-			filename := filepath.Base(pass.Fset.PositionFor(owner.Pos(), false).Filename)
-			for _, name := range declaration.names {
-				pass.Reportf(name.Pos(), "%s %s is used only by %s; move it to that file", declaration.kind, name.Name, filename)
-			}
+		filename := filepath.Base(pass.Fset.PositionFor(owner.Pos(), false).Filename)
+		for _, name := range declaration.names {
+			pass.Reportf(name.Pos(), "%s %s is used only by %s; move it to that file", declaration.kind, name.Name, filename)
 		}
 	}
 }
 
-func sharedTypeCollections(declarations []*fileDeclaration) map[*ast.File]bool {
+func fileDeclarationDestination(pass *analysis.Pass, declaration *fileDeclaration, collections map[*ast.File]bool) *ast.File {
+	if collections[declaration.file] || len(declaration.owners) != 1 {
+		return nil
+	}
+
+	for owner := range declaration.owners {
+		if owner != declaration.file && !ast.IsGenerated(owner) && !declarationFileGuarded(pass, owner) {
+			return owner
+		}
+	}
+
+	return nil
+}
+
+func typeCollections(pass *analysis.Pass, declarations []*fileDeclaration) map[*ast.File]bool {
 	collections := make(map[*ast.File]bool)
+	typeCounts := make(map[*ast.File]int)
 
 	for _, declaration := range declarations {
 		if declaration.kind != token.TYPE {
 			continue
 		}
 
-		externalOwners := len(declaration.owners)
-		if declaration.owners[declaration.file] {
-			externalOwners--
-		}
+		typeCounts[declaration.file]++
 
-		if externalOwners > 1 {
+		filename := filepath.Base(pass.Fset.PositionFor(declaration.file.Pos(), false).Filename)
+		if typeCounts[declaration.file] > 1 && strings.Contains(filename, "types") {
 			collections[declaration.file] = true
 		}
 	}
@@ -193,7 +357,7 @@ func constantBlockDependsOnPosition(pass *analysis.Pass, group *ast.GenDecl) boo
 }
 
 func addFileDeclaration(pass *analysis.Pass, file *ast.File, kind token.Token, specs []ast.Spec, declarations []*fileDeclaration, objects map[types.Object]*fileDeclaration) []*fileDeclaration {
-	declaration := &fileDeclaration{file: file, kind: kind, movable: true, owners: make(map[*ast.File]bool), users: make(map[*fileDeclaration]bool)}
+	declaration := &fileDeclaration{file: file, kind: kind, owners: make(map[*ast.File]bool), users: make(map[*fileDeclaration]bool)}
 	for _, spec := range specs {
 		declaration.nodes = append(declaration.nodes, spec)
 		var names []*ast.Ident
@@ -210,11 +374,6 @@ func addFileDeclaration(pass *analysis.Pass, file *ast.File, kind token.Token, s
 				return declarations
 			}
 
-			if ast.IsExported(name.Name) {
-				declaration.movable = false
-				declaration.owners[file] = true
-			}
-
 			declaration.names = append(declaration.names, name)
 		}
 	}
@@ -228,8 +387,12 @@ func addFileDeclaration(pass *analysis.Pass, file *ast.File, kind token.Token, s
 
 func collectFileDeclarationUses(pass *analysis.Pass, node ast.Node, file *ast.File, user *fileDeclaration, objects map[types.Object]*fileDeclaration) {
 	ast.Inspect(node, func(node ast.Node) bool {
-		var ident *ast.Ident
 		var ok bool
+		var ident *ast.Ident
+
+		if literal, ok := node.(*ast.CompositeLit); ok {
+			keepRegisteredFunctionType(pass, literal, objects)
+		}
 
 		if ident, ok = node.(*ast.Ident); !ok {
 			return true
@@ -248,6 +411,59 @@ func collectFileDeclarationUses(pass *analysis.Pass, node ast.Node, file *ast.Fi
 
 		return true
 	})
+}
+
+func keepRegisteredFunctionType(pass *analysis.Pass, literal *ast.CompositeLit, objects map[types.Object]*fileDeclaration) {
+	var ok bool
+	var element types.Type
+	var named *types.Named
+
+	switch collection := pass.TypesInfo.TypeOf(literal).Underlying().(type) {
+	case *types.Slice:
+		element = collection.Elem()
+	case *types.Array:
+		element = collection.Elem()
+	case *types.Map:
+		element = collection.Elem()
+	default:
+		return
+	}
+
+	if named, ok = types.Unalias(element).(*types.Named); !ok {
+		return
+	}
+
+	if _, ok = named.Underlying().(*types.Signature); !ok {
+		return
+	}
+
+	declaration := objects[named.Obj()]
+	if declaration == nil {
+		return
+	}
+
+	functions := make(map[*types.Func]bool)
+	for _, entry := range literal.Elts {
+		var name *ast.Ident
+
+		value := entry
+		if keyed, ok := entry.(*ast.KeyValueExpr); ok {
+			value = keyed.Value
+		}
+
+		if name, ok = ast.Unparen(value).(*ast.Ident); !ok {
+			continue
+		}
+
+		function, ok := pass.TypesInfo.Uses[name].(*types.Func)
+		if ok && function.Pos() >= declaration.file.Pos() && function.Pos() <= declaration.file.End() {
+			functions[function] = true
+		}
+	}
+
+	if len(functions) > 1 {
+		declaration.owners[declaration.file] = true
+	}
 }
 
 func declarationFileGuarded(pass *analysis.Pass, file *ast.File) bool {

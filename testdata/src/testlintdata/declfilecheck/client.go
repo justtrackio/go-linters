@@ -1,6 +1,11 @@
 package declfilecheck
 
 func Client() {
+	_ = PayloadAlias{}
+	_ = CheckoutRequest{}
+	_ = SingleRequest{}
+	_ = SharedRequest{}
+	_ = SoleRequest{}
 	_ = alias{}
 	_ = generic[int]{}
 	_ = first + second

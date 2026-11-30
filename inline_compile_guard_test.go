@@ -399,11 +399,13 @@ func TestInlineCompileGuardFailsClosed(t *testing.T) {
 }
 
 func TestInlinePackageCheckerCompilerFailureClasses(t *testing.T) {
-	for _, test := range []struct{ source, replacement, message string }{
+	tests := []struct{ source, replacement, message string }{
 		{"package fixture\nfunc f() { _ = 1 }\n", "package fixture\nfunc f() { _ = err }\n", "undefined: err"},
 		{"package fixture\nfunc f() { _ = 1 }\n", "package fixture\nfunc f() { var err error }\n", "declared and not used: err"},
 		{"package fixture\nfunc f() { _ = 1 }\n", "package fixture\nfunc f() { var ok bool }\n", "declared and not used: ok"},
-	} {
+	}
+
+	for _, test := range tests {
 		pass := inlineTestPass(t, map[string]string{"fixture.go": test.source})
 		checker, err := newInlinePackageChecker(pass)
 		require.NoError(t, err)
@@ -414,10 +416,12 @@ func TestInlinePackageCheckerCompilerFailureClasses(t *testing.T) {
 }
 
 func TestInlineCompileGuardOriginalUndefinedBindings(t *testing.T) {
-	for _, test := range []struct{ rule, body, message string }{
+	tests := []struct{ rule, body, message string }{
 		{"iferrinline", `{ value,err := pair(); if err != nil { return }; _ = value }; var err error; _ = err`, "undefined: err"},
 		{"okinline", `{ value,ok := lookup(); if !ok { return }; _ = value }; var ok bool; _ = ok`, "undefined: ok"},
-	} {
+	}
+
+	for _, test := range tests {
 		pass := inlineTestPass(t, map[string]string{"fixture.go": "package fixture\nfunc pair()(int,error){return 1,nil}\nfunc lookup()(int,bool){return 1,true}\nfunc f(){" + test.body + "}\n"})
 		original := originalInlineDiagnostics(pass, test.rule)
 		require.Len(t, original, 1)
@@ -632,7 +636,7 @@ func TestInlineCompileGuardNoCandidatesDoesNotReadSources(t *testing.T) {
 }
 
 func TestInlineCompileGuardGeneratedImportVisibility(t *testing.T) {
-	for _, test := range []struct {
+	tests := []struct {
 		imported, client string
 		safe             bool
 	}{
@@ -641,7 +645,9 @@ func TestInlineCompileGuardGeneratedImportVisibility(t *testing.T) {
 		{"example.com/provider/vendor/value", "example.com/client", false},
 		{"example.com/provider/vendor", "example.com/client", true},
 		{"_/private/local/value", "example.com/client", false},
-	} {
+	}
+
+	for _, test := range tests {
 		valuePackage := types.NewPackage(test.imported, "value")
 		name := types.NewTypeName(token.NoPos, valuePackage, "Value", nil)
 		valueType := types.NewNamed(name, types.NewStruct(nil, nil), nil)

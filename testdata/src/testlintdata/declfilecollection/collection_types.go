@@ -11,3 +11,5 @@ const privateConstant = 1
 var privateVariable = 1
 
 func ReadSettings() Settings { return Settings{} }
+
+type SoleExported struct{}

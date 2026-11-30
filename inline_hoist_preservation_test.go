@@ -16,12 +16,14 @@ import (
 // Run the real suggested edits, rather than a hand-written approximation of the
 // hoist. Type checking alone cannot catch discarded, well-typed initializers.
 func TestInlineHoistsPreserveInitializedDeclarations(t *testing.T) {
-	for _, test := range []struct{ rule, name, newline string }{
+	tests := []struct{ rule, name, newline string }{
 		{"iferrinline", "LF", "\n"},
 		{"iferrinline", "CRLF", "\r\n"},
 		{"okinline", "LF", "\n"},
 		{"okinline", "CRLF", "\r\n"},
-	} {
+	}
+
+	for _, test := range tests {
 		t.Run(test.rule+"/"+test.name, func(t *testing.T) {
 			rule := test.rule
 			source := strings.ReplaceAll(inlineHoistPreservationProgram(rule), "\n", test.newline)
