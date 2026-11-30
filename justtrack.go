@@ -34,6 +34,7 @@ func (*JustTrackPlugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
 		NewMultilineBlock,
 		NewMethodOrder,
 		NewMockeryLayout,
+		NewMockeryTest,
 		NewGosoLogger,
 	}
 	analyzers := make([]*analysis.Analyzer, 0, len(constructors)+2)

@@ -1,6 +1,6 @@
 # go-linters
 
-Custom golangci-lint bundle containing the `constlocal`, `declfilecheck`, `funcmethod`, `gosologger`, `intest`, `iferrinline`, `methodfilecheck`, `methodorder`, `mockerylayout`, `multilineblock`, `noanonstruct`, and `okinline` analyzers.
+Custom golangci-lint bundle containing the `constlocal`, `declfilecheck`, `funcmethod`, `gosologger`, `intest`, `iferrinline`, `methodfilecheck`, `methodorder`, `mockerylayout`, `mockerytest`, `multilineblock`, `noanonstruct`, and `okinline` analyzers.
 
 ## Install with mise
 
@@ -75,6 +75,7 @@ New releases can introduce lint failures on unchanged branches.
 | `okinline` | **Yes**, when a safe fix can be generated |
 | `methodorder` | No |
 | `mockerylayout` | No |
+| `mockerytest` | No |
 
 Apply supported fixes by running the custom binary with `--fix`:
 
@@ -102,6 +103,21 @@ linters:
 
 Fix the Mockery configuration and regenerate, rather than editing generated Go.
 The rule checks output on the current build, not the YAML configuration.
+
+## mockerytest
+
+Generate Testify mocks with Mockery instead of writing structs that embed or
+store `mock.Mock`. In Go tests, configure expectations with typed methods
+instead of string-based calls to Testify's `Mock.On`:
+
+```go
+repo.EXPECT().Get(ctx, id).Return(item, nil)
+```
+
+Regenerate older mocks if they do not expose `EXPECT()`. The rule leaves
+generated code, plain fakes, and unrelated `On` methods alone. It is part of
+`justtrack` and works with the default generated-file exclusions. Keep
+`run.tests: true` (the golangci-lint default) to check expectation calls.
 
 ## Build and check the bundle
 
