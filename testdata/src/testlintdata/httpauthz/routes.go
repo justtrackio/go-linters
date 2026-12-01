@@ -2,13 +2,11 @@ package httpauthz
 
 import (
 	"fmt"
-	"net/http"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gosoline-project/authz"
 	auth "github.com/gosoline-project/authz/httpserver"
 	hs "github.com/gosoline-project/httpserver"
-	"github.com/gosoline-project/sqlh"
 )
 
 var shadowAuthorizer any
@@ -30,8 +28,11 @@ func (fakeHTTPServer) Exempt(gin.HandlerFunc) gin.HandlerFunc { return nil }
 
 func wrap(h gin.HandlerFunc) gin.HandlerFunc { return h }
 
-func routes(r *hs.Router, g *gin.RouterGroup, engine *gin.Engine, mux *http.ServeMux) {
+func routes(r *hs.Router) {
 	hs.RunServers(nil)
+	// authz:exempt Public deferred route.
+	defer r.GET("/deferred", auth.Exempt(raw))
+
 	group := r.Group("/v1").Group("")
 	group.Use(raw)
 	group.GET("/a", hs.Bind(authz.Decorate(nil, nil, nil)))
@@ -96,45 +97,20 @@ func routes(r *hs.Router, g *gin.RouterGroup, engine *gin.Engine, mux *http.Serv
 		auth.Exempt(raw),
 	}
 	_ = documented
-	v := auth.Exempt(raw)                                                // want "authz:exempt <reason>"
-	r.GET("/indirect", v)                                                // want "exactly one direct"
-	handlers := []gin.HandlerFunc{auth.Exempt(raw)}                      // want "authz:exempt <reason>"
-	r.GET("/spread", handlers...)                                        // want "exactly one direct"
-	r.Handle("GET", "/raw", raw)                                         // want "exactly one direct"
-	r.HandleWith(otherFactory())                                         // want "HandleWith requires"
-	r.HandleWith(hs.With(makeHandler, register))                         // want "HandleWith requires"
-	r.HandleWith(sqlh.WithCrudHandlers())                                // want "HandleWith requires" "SQLH automatic"
-	_ = r.GET                                                            // want "opaque HTTP registration"
-	_ = (*hs.Router).GET                                                 // want "opaque HTTP registration"
-	(*hs.Router).GET(r, "/method-expression", raw)                       // want "opaque HTTP registration"
-	g.GET("/gin", raw)                                                   // want "raw Gin route"
-	engine.POST("/gin", raw)                                             // want "raw Gin route"
-	_ = g.GET                                                            // want "opaque HTTP registration"
-	mux.HandleFunc("/http", func(http.ResponseWriter, *http.Request) {}) // want "independent net/http"
-	http.Handle("/http", http.NotFoundHandler())                         // want "independent net/http"
-	_ = http.ListenAndServe                                              // want "opaque HTTP serving"
-	_ = gin.WrapH(http.NotFoundHandler())                                // want "external HTTP handlers"
-	var routes gin.IRoutes = g
-	routes.GET("/interface", raw)              // want "raw Gin route"
-	engine.Run()                               // want "independent Gin serving"
-	engine.HandleContext(nil)                  // want "independent Gin serving"
-	_ = engine.HandleContext                   // want "opaque HTTP registration"
-	http.ListenAndServe(":8080", nil)          // want "independent net/http"
-	http.NotFoundHandler().ServeHTTP(nil, nil) // want "external HTTP handler serving"
-	fmt.Sprint(r)                              // want "external or unresolved registration helper"
+	v := auth.Exempt(raw)                           // want "authz:exempt <reason>"
+	r.GET("/indirect", v)                           // want "exactly one direct"
+	handlers := []gin.HandlerFunc{auth.Exempt(raw)} // want "authz:exempt <reason>"
+	r.GET("/spread", handlers...)                   // want "exactly one direct"
+	r.Handle("GET", "/raw", raw)                    // want "exactly one direct"
+	r.HandleWith(otherFactory())                    // want "HandleWith requires"
+	r.HandleWith(hs.With(makeHandler, register))    // want "HandleWith requires"
+	_ = r.GET                                       // want "opaque HTTP registration"
+	_ = (*hs.Router).GET                            // want "opaque HTTP registration"
+	(*hs.Router).GET(r, "/method-expression", raw)  // want "opaque HTTP registration"
+	fmt.Sprint(r)                                   // want "external or unresolved registration helper"
 	externalHelper := fmt.Sprint
 	externalHelper(r) // want "external or unresolved registration helper"
 	externalHelper("not a router")
-	_ = hs.CreateEmbeddedStaticServe()   // want "middleware-based static serving"
-	_ = hs.NewWithInterfaces()           // want "externally configured router"
-	r.Use(hs.Bind(raw))                  // want "route handlers must be mounted as routes"
-	r.Use(auth.Exempt(raw))              // want "route handlers must be mounted as routes" "authz:exempt <reason>"
-	aliasServeHTTP{}.ServeHTTP(nil, nil) // want "external HTTP handler serving"
-}
-
-type aliasedRequest = *http.Request
-
-type aliasServeHTTP struct{}
-
-func (aliasServeHTTP) ServeHTTP(http.ResponseWriter, aliasedRequest) {
+	// Middleware is not a route registration.
+	r.Use(hs.Bind(raw))
 }

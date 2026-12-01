@@ -20,8 +20,7 @@ func (*Router) Use(...gin.HandlerFunc)                                          
 func With[H any](factory func() *H, register func(*Router, *H)) RegisterFactoryFunc { return nil }
 func RunServers(any)                                                                {}
 func Bind(any, ...any) gin.HandlerFunc                                              { return nil }
+
 type Pretender struct{}
 
 func (Pretender) Bind(any) gin.HandlerFunc { return nil }
-func CreateEmbeddedStaticServe() func()                                             { return nil }
-func NewWithInterfaces() *int                                                       { return nil }

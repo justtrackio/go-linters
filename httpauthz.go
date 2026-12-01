@@ -5,7 +5,6 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
-	"os"
 	"strings"
 
 	"github.com/golangci/plugin-module-register/register"
@@ -15,7 +14,6 @@ import (
 const (
 	authzHTTPPackage  = "github.com/gosoline-project/authz/httpserver"
 	httpServerPackage = "github.com/gosoline-project/httpserver"
-	ginPackage        = "github.com/gin-gonic/gin"
 )
 
 func init() {
@@ -52,22 +50,16 @@ func runHTTPAuthz(pass *analysis.Pass) (any, error) {
 
 		var source []byte
 		var readErr error
-		var sourceRead bool
 
 		ast.PreorderStack(file, nil, func(node ast.Node, stack []ast.Node) bool {
 			switch n := node.(type) {
 			case *ast.CallExpr:
-				checkHTTPAuthzCall(pass, n)
-				if packageFunctionIs(calledFunc(pass, n.Fun), authzHTTPPackage, "Exempt") {
-					if !sourceRead {
-						sourceRead = true
-						name := pass.Fset.File(file.Pos()).Name()
+				fn := calledFunc(pass, n.Fun)
+				checkHTTPAuthzCall(pass, n, fn)
 
-						if pass.ReadFile != nil {
-							source, readErr = pass.ReadFile(name)
-						} else {
-							source, readErr = os.ReadFile(name)
-						}
+				if packageFunctionIs(fn, authzHTTPPackage, "Exempt") {
+					if source == nil && readErr == nil {
+						source, readErr = pass.ReadFile(pass.Fset.File(file.Pos()).Name())
 					}
 
 					if readErr == nil && !exemptionHasReason(pass, file, source, n, stack) {
@@ -81,7 +73,7 @@ func runHTTPAuthz(pass *analysis.Pass) (any, error) {
 				}
 
 				fn, _ := selection.Obj().(*types.Func)
-				if isRouteMethod(fn, httpServerPackage) || isRouteMethod(fn, ginPackage) || isNetHTTPRegistration(fn) || isGinServing(fn) || isHTTPServeHTTP(fn) {
+				if isRouteMethod(fn) {
 					pass.Reportf(n.Pos(), "opaque HTTP registration method values and expressions are not supported")
 				}
 			case *ast.Ident:
@@ -97,20 +89,6 @@ func runHTTPAuthz(pass *analysis.Pass) (any, error) {
 
 					if !isDirectHTTPCall(expr, stack) {
 						pass.Reportf(n.Pos(), "call authzhttp.Exempt directly and add // authz:exempt <reason>")
-					}
-				}
-
-				if fn != nil && fn.Signature().Recv() == nil && (isNetHTTPRegistration(fn) || opaqueHTTPFunction(fn) != "") {
-					var expr ast.Expr = n
-					if len(stack) > 0 {
-						if sel, ok := stack[len(stack)-1].(*ast.SelectorExpr); ok && sel.Sel == n {
-							expr = sel
-							stack = stack[:len(stack)-1]
-						}
-					}
-
-					if !isDirectHTTPCall(expr, stack) {
-						pass.Reportf(n.Pos(), "opaque HTTP serving function values are unsupported")
 					}
 				}
 			}
@@ -169,174 +147,41 @@ func calledFunc(pass *analysis.Pass, expr ast.Expr) *types.Func {
 	return nil
 }
 
-func functionIs(fn *types.Func, pkg, name string) bool {
-	return fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == pkg && fn.Name() == name
-}
-
 func packageFunctionIs(fn *types.Func, pkg, name string) bool {
-	return functionIs(fn, pkg, name) && fn.Signature().Recv() == nil
+	return fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == pkg && fn.Name() == name && fn.Signature().Recv() == nil
 }
 
-func isRouteMethod(fn *types.Func, pkg string) bool {
-	if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != pkg {
+func isRouteMethod(fn *types.Func) bool {
+	if fn == nil || fn.Signature().Recv() == nil || !isHTTPRouter(fn.Signature().Recv().Type()) {
 		return false
-	}
-
-	sig, ok := fn.Type().(*types.Signature)
-	if !ok || sig.Recv() == nil {
-		return false
-	}
-
-	if pkg == httpServerPackage && receiverName(sig.Recv().Type()) != "Router" {
-		return false
-	}
-
-	if pkg == ginPackage {
-		switch receiverName(sig.Recv().Type()) {
-		case "Engine", "RouterGroup", "IRouter", "IRoutes":
-		default:
-			return false
-		}
 	}
 
 	switch fn.Name() {
-	case "Handle", "HandleWith", "GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD", "Any", "Match", "Static", "StaticFS", "StaticFile", "StaticFileFS", "NoRoute", "NoMethod":
+	case "Handle", "HandleWith", "GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS":
 		return true
 	}
 
 	return false
 }
 
-func receiverName(t types.Type) string {
+func isHTTPRouter(t types.Type) bool {
 	t = types.Unalias(t)
 	if p, ok := t.(*types.Pointer); ok {
-		t = p.Elem()
+		t = types.Unalias(p.Elem())
 	}
 
-	if named, ok := types.Unalias(t).(*types.Named); ok {
-		return named.Obj().Name()
-	}
+	named, ok := t.(*types.Named)
 
-	return ""
+	return ok && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == httpServerPackage && named.Obj().Name() == "Router"
 }
 
-func isNetHTTPRegistration(fn *types.Func) bool {
-	if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != "net/http" {
-		return false
-	}
-
-	switch fn.Name() {
-	case "Handle", "HandleFunc", "Serve", "ServeTLS", "ListenAndServe", "ListenAndServeTLS":
-		return true
-	}
-
-	return false
-}
-
-func isGinServing(fn *types.Func) bool {
-	if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != ginPackage {
-		return false
-	}
-
-	sig, ok := fn.Type().(*types.Signature)
-	if !ok || sig.Recv() == nil || receiverName(sig.Recv().Type()) != "Engine" {
-		return false
-	}
-
-	switch fn.Name() {
-	case "Run", "RunTLS", "RunUnix", "RunFd", "RunListener", "RunQUIC", "ServeHTTP", "HandleContext":
-		return true
-	}
-
-	return false
-}
-
-func isHTTPServeHTTP(fn *types.Func) bool {
-	if fn == nil || fn.Name() != "ServeHTTP" {
-		return false
-	}
-
-	sig, ok := fn.Type().(*types.Signature)
-	if !ok || sig.Recv() == nil || sig.Params().Len() != 2 || sig.Results().Len() != 0 {
-		return false
-	}
-
-	first, ok := types.Unalias(sig.Params().At(0).Type()).(*types.Named)
-	if !ok || first.Obj().Pkg() == nil || first.Obj().Pkg().Path() != "net/http" || first.Obj().Name() != "ResponseWriter" {
-		return false
-	}
-
-	if ptr, ok := types.Unalias(sig.Params().At(1).Type()).(*types.Pointer); ok {
-		second, ok := types.Unalias(ptr.Elem()).(*types.Named)
-		return ok && second.Obj().Pkg() != nil && second.Obj().Pkg().Path() == "net/http" && second.Obj().Name() == "Request"
-	}
-
-	return false
-}
-
-func opaqueHTTPFunction(fn *types.Func) string {
-	if fn == nil || fn.Pkg() == nil {
-		return ""
-	}
-
-	switch fn.Pkg().Path() {
-	case ginPackage:
-		if fn.Name() == "WrapH" || fn.Name() == "WrapF" {
-			return "external HTTP handlers cannot be verified"
-		}
-	case httpServerPackage:
-		switch fn.Name() {
-		case "NewWithInterfaces", "NewHealthCheckWithInterfaces":
-			return "serving an externally configured router is unsupported"
-		case "CreateEmbeddedStaticServe":
-			return "middleware-based static serving is unsupported; mount an explicit exempt route"
-		}
-	case "github.com/gosoline-project/sqlh":
-		if fn.Name() == "WithCrudHandlers" {
-			return "SQLH automatic route mounting is unsupported"
-		}
-	}
-
-	return ""
-}
-
-func checkHTTPAuthzCall(pass *analysis.Pass, call *ast.CallExpr) {
-	fn := calledFunc(pass, call.Fun)
-	if functionIs(fn, httpServerPackage, "Use") {
-		checkHTTPAuthzMiddleware(pass, call)
-	}
-
-	if isGinServing(fn) {
-		pass.Reportf(call.Pos(), "independent Gin serving is unsupported")
-		return
-	}
-
-	if isHTTPServeHTTP(fn) {
-		pass.Reportf(call.Pos(), "external HTTP handler serving cannot be verified")
-		return
-	}
-
-	if isRouteMethod(fn, ginPackage) {
-		pass.Reportf(call.Pos(), "raw Gin route registration is unsupported; use httpserver.Router")
-		return
-	}
-
-	if isNetHTTPRegistration(fn) {
-		pass.Reportf(call.Pos(), "independent net/http registration or serving is unsupported")
-		return
-	}
-
-	if diagnostic := opaqueHTTPFunction(fn); diagnostic != "" {
-		pass.Reportf(call.Pos(), "%s", diagnostic)
-		return
-	}
-
+func checkHTTPAuthzCall(pass *analysis.Pass, call *ast.CallExpr, fn *types.Func) {
 	if passesRouterToOpaqueCall(pass, call, fn) {
 		pass.Reportf(call.Pos(), "passing httpserver.Router to an external or unresolved registration helper is unsupported")
 		return
 	}
 
-	if !isRouteMethod(fn, httpServerPackage) {
+	if !isRouteMethod(fn) {
 		return
 	}
 
@@ -351,14 +196,22 @@ func checkHTTPAuthzCall(pass *analysis.Pass, call *ast.CallExpr) {
 		return
 	}
 
+	if !approvedHTTPHandler(pass, routeHandler(fn, call)) {
+		pass.Reportf(call.Pos(), "route must have exactly one direct httpserver.Bind(authz.Decorate(...), ...) or authzhttp.Exempt(...) handler")
+	}
+}
+
+func routeHandler(fn *types.Func, call *ast.CallExpr) ast.Expr {
 	start := 1
 	if fn.Name() == "Handle" {
 		start = 2
 	}
 
-	if call.Ellipsis.IsValid() || len(call.Args) != start+1 || !approvedHTTPHandler(pass, call.Args[start]) {
-		pass.Reportf(call.Pos(), "route must have exactly one direct httpserver.Bind(authz.Decorate(...), ...) or authzhttp.Exempt(...) handler")
+	if call.Ellipsis.IsValid() || len(call.Args) != start+1 {
+		return nil
 	}
+
+	return ast.Unparen(call.Args[start])
 }
 
 func passesRouterToOpaqueCall(pass *analysis.Pass, call *ast.CallExpr, fn *types.Func) bool {
@@ -367,47 +220,17 @@ func passesRouterToOpaqueCall(pass *analysis.Pass, call *ast.CallExpr, fn *types
 	}
 
 	for _, arg := range call.Args {
-		t := types.Unalias(pass.TypesInfo.TypeOf(arg))
-		if ptr, ok := t.(*types.Pointer); ok {
-			t = types.Unalias(ptr.Elem())
-		}
-
-		if named, ok := t.(*types.Named); ok {
-			obj := named.Obj()
-			if obj.Pkg() != nil && obj.Pkg().Path() == httpServerPackage && obj.Name() == "Router" {
-				return true
-			}
+		if isHTTPRouter(pass.TypesInfo.TypeOf(arg)) {
+			return true
 		}
 	}
 
 	return false
 }
 
-func checkHTTPAuthzMiddleware(pass *analysis.Pass, call *ast.CallExpr) {
-	var binder *ast.CallExpr
-	var ok bool
-
-	for _, arg := range call.Args {
-		if binder, ok = ast.Unparen(arg).(*ast.CallExpr); !ok {
-			continue
-		}
-
-		fn := calledFunc(pass, binder.Fun)
-		if fn == nil || fn.Pkg() == nil {
-			continue
-		}
-
-		path := fn.Pkg().Path()
-		if ((path == httpServerPackage || path == authzHTTPPackage) && strings.HasPrefix(fn.Name(), "Bind")) ||
-			packageFunctionIs(fn, authzHTTPPackage, "Exempt") {
-			pass.Reportf(arg.Pos(), "route handlers must be mounted as routes, not router middleware")
-		}
-	}
-}
-
 func checkHTTPAuthzWith(pass *analysis.Pass, call *ast.CallExpr) {
 	if len(call.Args) == 1 {
-		if with, ok := ast.Unparen(call.Args[0]).(*ast.CallExpr); ok && functionIs(calledFunc(pass, with.Fun), httpServerPackage, "With") && len(with.Args) == 2 {
+		if with, ok := ast.Unparen(call.Args[0]).(*ast.CallExpr); ok && packageFunctionIs(calledFunc(pass, with.Fun), httpServerPackage, "With") && len(with.Args) == 2 {
 			if _, ok := ast.Unparen(with.Args[1]).(*ast.FuncLit); ok {
 				return
 			}
@@ -418,7 +241,7 @@ func checkHTTPAuthzWith(pass *analysis.Pass, call *ast.CallExpr) {
 }
 
 func approvedHTTPHandler(pass *analysis.Pass, expr ast.Expr) bool {
-	if call, ok := ast.Unparen(expr).(*ast.CallExpr); ok {
+	if call, ok := expr.(*ast.CallExpr); ok {
 		fn := calledFunc(pass, call.Fun)
 		if packageFunctionIs(fn, authzHTTPPackage, "Exempt") {
 			return true
@@ -442,16 +265,7 @@ func exemptionHasReason(pass *analysis.Pass, file *ast.File, source []byte, exem
 	for i := len(stack) - 1; i >= 0; i-- {
 		if route, ok := stack[i].(*ast.CallExpr); ok {
 			fn := calledFunc(pass, route.Fun)
-			if !isRouteMethod(fn, httpServerPackage) || fn.Name() == "HandleWith" || route.Ellipsis.IsValid() {
-				return false
-			}
-
-			start := 1
-			if fn.Name() == "Handle" {
-				start = 2
-			}
-
-			if len(route.Args) != start+1 || ast.Unparen(route.Args[start]) != exemption || i == 0 {
+			if !isRouteMethod(fn) || fn.Name() == "HandleWith" || routeHandler(fn, route) != exemption {
 				return false
 			}
 
@@ -461,6 +275,10 @@ func exemptionHasReason(pass *analysis.Pass, file *ast.File, source []byte, exem
 					continue
 				case *ast.ExprStmt:
 					return ast.Unparen(stmt.X) == route && hasExemptionComment(pass, file, source, stmt.Pos())
+				case *ast.DeferStmt:
+					return stmt.Call == route && hasExemptionComment(pass, file, source, stmt.Pos())
+				case *ast.GoStmt:
+					return stmt.Call == route && hasExemptionComment(pass, file, source, stmt.Pos())
 				default:
 					return false
 				}

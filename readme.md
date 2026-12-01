@@ -59,65 +59,20 @@ Refresh it with `mise upgrade github:justtrackio/go-linters`, or add that comman
 A committed `mise.lock` can retain an older version.
 New releases can introduce lint failures on unchanged branches.
 
-## HTTP authorization gate
+## HTTP authorization
 
-`httpauthz` is a dedicated plugin, not part of `justtrack`. Enable it independently
-in `.golangci.yml` for interactive lint feedback:
-
-```yaml
-linters:
-  enable:
-    - httpauthz
-  settings:
-    custom:
-      httpauthz:
-        type: module
-        description: checks HTTP route authorization
-        original-url: github.com/justtrackio/go-linters
-```
-
-For the CI gate, run the standalone analyzer over all production packages:
+`httpauthz` is separate from `justtrack`. To run it in CI:
 
 ```sh
-go install github.com/justtrackio/go-linters/cmd/httpauthz@<version>
-httpauthz -test=false ./...
+go run github.com/justtrackio/go-linters/cmd/httpauthz@<version> -test=false ./...
 ```
 
-Set `GOFLAGS` or run additional invocations for each build-tag/platform
-combination used to ship the service. The standalone command includes generated
-Go files and ignores `_test.go` files. It does not interpret `//nolint` comments:
-do not rely on golangci-lint alone for this gate, since its exclusion and
-suppression configuration can hide diagnostics.
+In the golangci-lint bundle, register and enable `httpauthz` the same way as `justtrack` above.
 
-Every `httpserver.Router` route must have exactly one terminal handler: a direct
-`httpserver.Bind(authz.Decorate(authorizer, policy, handler), optionalBinders...)`
-or a direct `authzhttp.Exempt(handler)`. The import paths are
-`github.com/gosoline-project/httpserver`, `github.com/gosoline-project/authz`,
-and `github.com/gosoline-project/authz/httpserver`. Import aliases and explicit
-generic type arguments are supported. Put shared middleware on a router group
-with `Use` or `UseFactory`, not alongside the route handler. Do not put a
-response binder in `Use`; mount it as a route.
-
-Every `authzhttp.Exempt` call requires a standalone, nonempty
-`// authz:exempt <reason>` comment immediately above the route statement or
-the exemption call, without a blank line. The call must start on its own line
-when the comment is attached to it. A route comment applies only to its own
-direct, sole exemption. Exemption function values are not supported. This is a
-reviewable exception, not a lint suppression. The analyzer checks the explicit
-decision, not authorizer mode or policy contents; shadow authorizers also satisfy
-the rule. `HandleWith` must
-directly use `httpserver.With` with an inline registration callback; routes in
-the callback obey the same rule.
-
-The analyzer rejects recognized raw Gin registrations, registration method
-values and expressions, opaque `HandleWith` factories including SQLH automatic
-CRUD mounting, passing a router to external or unresolved helpers, independent
-`net/http` and Gin serving, and known ways to serve outside the route list. It checks
-symbols and types, not names alone. It is a package-local static check, not
-whole-program or runtime proof: reflection, unsafe code, unrecognized routing
-libraries, dynamic dispatch, code outside the analyzed packages and build
-variants, and serving performed inside dependencies cannot be exhaustively
-verified. Do not use these to bypass the gate; audit or prohibit them separately.
+Routes on `httpserver.Router` must declare a policy via `httpserver.Bind(authz.Decorate(...))`
+or use `authzhttp.Exempt(handler)` with a `// authz:exempt <reason>` comment immediately above
+the route statement or the exemption call. The linter checks the decision, not its mode or contents.
+Use an inline `httpserver.With` callback with `HandleWith`. Other HTTP routers are not checked.
 
 ## Rules
 
