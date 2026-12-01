@@ -14,7 +14,6 @@ import (
 
 const (
 	authzHTTPPackage  = "github.com/gosoline-project/authz/httpserver"
-	authzPackage      = "github.com/gosoline-project/authz"
 	httpServerPackage = "github.com/gosoline-project/httpserver"
 	ginPackage        = "github.com/gin-gonic/gin"
 )
@@ -63,6 +62,7 @@ func runHTTPAuthz(pass *analysis.Pass) (any, error) {
 					if !sourceRead {
 						sourceRead = true
 						name := pass.Fset.File(file.Pos()).Name()
+
 						if pass.ReadFile != nil {
 							source, readErr = pass.ReadFile(name)
 						} else {
@@ -418,6 +418,8 @@ func checkHTTPAuthzWith(pass *analysis.Pass, call *ast.CallExpr) {
 }
 
 func approvedHTTPHandler(pass *analysis.Pass, expr ast.Expr) bool {
+	const authzPackage = "github.com/gosoline-project/authz"
+
 	if call, ok := ast.Unparen(expr).(*ast.CallExpr); ok {
 		fn := calledFunc(pass, call.Fun)
 		if packageFunctionIs(fn, authzHTTPPackage, "Exempt") {
@@ -455,8 +457,15 @@ func exemptionHasReason(pass *analysis.Pass, file *ast.File, source []byte, exem
 				return false
 			}
 
-			if stmt, ok := stack[i-1].(*ast.ExprStmt); ok && ast.Unparen(stmt.X) == route {
-				return hasExemptionComment(pass, file, source, stmt.Pos())
+			for j := i - 1; j >= 0; j-- {
+				switch stmt := stack[j].(type) {
+				case *ast.ParenExpr:
+					continue
+				case *ast.ExprStmt:
+					return ast.Unparen(stmt.X) == route && hasExemptionComment(pass, file, source, stmt.Pos())
+				default:
+					return false
+				}
 			}
 
 			return false
@@ -470,10 +479,7 @@ func hasExemptionComment(pass *analysis.Pass, file *ast.File, source []byte, tar
 	tf := pass.Fset.File(target)
 	position := pass.Fset.PositionFor(target, false)
 	offset := tf.Offset(target)
-	lineStart := offset
-	for lineStart > 0 && source[lineStart-1] != '\n' {
-		lineStart--
-	}
+	lineStart := tf.Offset(tf.LineStart(position.Line))
 
 	if len(bytes.TrimSpace(source[lineStart:offset])) != 0 {
 		return false
@@ -486,10 +492,7 @@ func hasExemptionComment(pass *analysis.Pass, file *ast.File, source []byte, tar
 			}
 
 			commentOffset := tf.Offset(comment.Pos())
-			commentStart := commentOffset
-			for commentStart > 0 && source[commentStart-1] != '\n' {
-				commentStart--
-			}
+			commentStart := tf.Offset(tf.LineStart(position.Line - 1))
 
 			if len(bytes.TrimSpace(source[commentStart:commentOffset])) == 0 && strings.TrimSpace(strings.TrimPrefix(comment.Text, "// authz:exempt ")) != "" {
 				return true
