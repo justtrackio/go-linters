@@ -331,8 +331,8 @@ func checkHTTPAuthzCall(pass *analysis.Pass, call *ast.CallExpr) {
 		return
 	}
 
-	if passesRouterToExternalFunction(pass, call, fn) {
-		pass.Reportf(call.Pos(), "passing httpserver.Router to an external registration helper is unsupported")
+	if passesRouterToOpaqueCall(pass, call, fn) {
+		pass.Reportf(call.Pos(), "passing httpserver.Router to an external or unresolved registration helper is unsupported")
 		return
 	}
 
@@ -361,8 +361,8 @@ func checkHTTPAuthzCall(pass *analysis.Pass, call *ast.CallExpr) {
 	}
 }
 
-func passesRouterToExternalFunction(pass *analysis.Pass, call *ast.CallExpr, fn *types.Func) bool {
-	if fn == nil || fn.Pkg() == nil || fn.Pkg() == pass.Pkg || fn.Pkg().Path() == httpServerPackage {
+func passesRouterToOpaqueCall(pass *analysis.Pass, call *ast.CallExpr, fn *types.Func) bool {
+	if fn != nil && (fn.Pkg() == nil || fn.Pkg() == pass.Pkg || fn.Pkg().Path() == httpServerPackage) {
 		return false
 	}
 

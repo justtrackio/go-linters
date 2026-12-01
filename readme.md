@@ -111,8 +111,8 @@ the callback obey the same rule.
 
 The analyzer rejects recognized raw Gin registrations, registration method
 values and expressions, opaque `HandleWith` factories including SQLH automatic
-CRUD mounting, passing a router to external helpers, independent `net/http`
-and Gin serving, and known ways to serve outside the route list. It checks
+CRUD mounting, passing a router to external or unresolved helpers, independent
+`net/http` and Gin serving, and known ways to serve outside the route list. It checks
 symbols and types, not names alone. It is a package-local static check, not
 whole-program or runtime proof: reflection, unsafe code, unrecognized routing
 libraries, dynamic dispatch, code outside the analyzed packages and build
