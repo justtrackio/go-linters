@@ -89,16 +89,25 @@ Go files and ignores `_test.go` files. It does not interpret `//nolint` comments
 do not rely on golangci-lint alone for this gate, since its exclusion and
 suppression configuration can hide diagnostics.
 
-Every `httpserver.Router` route must have exactly one handler, passed directly
-as `authzhttp.Bind`, `BindWithOptions`, `BindN`, `BindPrepared`, or `Exempt`.
-The import path is `github.com/gosoline-project/authz/httpserver`; import aliases
-and explicit generic type arguments are supported. Put shared middleware on a
-router group with `Use` or `UseFactory`, not alongside the route handler.
-Do not put a response binder in `Use`; mount it as a route.
-`Exempt` requires a nonblank compile-time constant reason and a real Gin
-handler; its use is an explicit, reviewable authorization exception, not a
-lint suppression. `HandleWith` must directly use `httpserver.With` with an
-inline registration callback; routes in the callback obey the same rule.
+Every `httpserver.Router` route must have exactly one terminal handler: a direct
+`httpserver.Bind(authz.Decorate(authorizer, policy, handler), optionalBinders...)`
+or a direct `authzhttp.Exempt(handler)`. The import paths are
+`github.com/gosoline-project/httpserver`, `github.com/gosoline-project/authz`,
+and `github.com/gosoline-project/authz/httpserver`. Import aliases and explicit
+generic type arguments are supported. Put shared middleware on a router group
+with `Use` or `UseFactory`, not alongside the route handler. Do not put a
+response binder in `Use`; mount it as a route.
+
+Every `authzhttp.Exempt` call requires a standalone, nonempty
+`// authz:exempt <reason>` comment immediately above the route statement or
+the exemption call, without a blank line. The call must start on its own line
+when the comment is attached to it. A route comment applies only to its own
+direct, sole exemption. Exemption function values are not supported. This is a
+reviewable exception, not a lint suppression. The analyzer checks the explicit
+decision, not authorizer mode or policy contents; shadow authorizers also satisfy
+the rule. `HandleWith` must
+directly use `httpserver.With` with an inline registration callback; routes in
+the callback obey the same rule.
 
 The analyzer rejects recognized raw Gin registrations, registration method
 values and expressions, opaque `HandleWith` factories including SQLH automatic

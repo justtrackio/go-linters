@@ -1,9 +1,11 @@
 package linters
 
 import (
+	"bytes"
 	"go/ast"
-	"go/constant"
+	"go/token"
 	"go/types"
+	"os"
 	"strings"
 
 	"github.com/golangci/plugin-module-register/register"
@@ -12,6 +14,7 @@ import (
 
 const (
 	authzHTTPPackage  = "github.com/gosoline-project/authz/httpserver"
+	authzPackage      = "github.com/gosoline-project/authz"
 	httpServerPackage = "github.com/gosoline-project/httpserver"
 	ginPackage        = "github.com/gin-gonic/gin"
 )
@@ -48,10 +51,29 @@ func runHTTPAuthz(pass *analysis.Pass) (any, error) {
 			continue
 		}
 
+		var source []byte
+		var readErr error
+		var sourceRead bool
+
 		ast.PreorderStack(file, nil, func(node ast.Node, stack []ast.Node) bool {
 			switch n := node.(type) {
 			case *ast.CallExpr:
 				checkHTTPAuthzCall(pass, n)
+				if packageFunctionIs(calledFunc(pass, n.Fun), authzHTTPPackage, "Exempt") {
+					if !sourceRead {
+						sourceRead = true
+						name := pass.Fset.File(file.Pos()).Name()
+						if pass.ReadFile != nil {
+							source, readErr = pass.ReadFile(name)
+						} else {
+							source, readErr = os.ReadFile(name)
+						}
+					}
+
+					if readErr == nil && !exemptionHasReason(pass, file, source, n, stack) {
+						pass.Reportf(n.Pos(), "add // authz:exempt <reason> immediately above the route statement or exemption call")
+					}
+				}
 			case *ast.SelectorExpr:
 				selection := pass.TypesInfo.Selections[n]
 				if selection == nil || (selection.Kind() != types.MethodExpr && isDirectHTTPCall(n, stack)) {
@@ -64,6 +86,20 @@ func runHTTPAuthz(pass *analysis.Pass) (any, error) {
 				}
 			case *ast.Ident:
 				fn, _ := pass.TypesInfo.Uses[n].(*types.Func)
+				if packageFunctionIs(fn, authzHTTPPackage, "Exempt") {
+					var expr ast.Expr = n
+					if len(stack) > 0 {
+						if sel, ok := stack[len(stack)-1].(*ast.SelectorExpr); ok && sel.Sel == n {
+							expr = sel
+							stack = stack[:len(stack)-1]
+						}
+					}
+
+					if !isDirectHTTPCall(expr, stack) {
+						pass.Reportf(n.Pos(), "call authzhttp.Exempt directly and add // authz:exempt <reason>")
+					}
+				}
+
 				if fn != nil && fn.Signature().Recv() == nil && (isNetHTTPRegistration(fn) || opaqueHTTPFunction(fn) != "") {
 					var expr ast.Expr = n
 					if len(stack) > 0 {
@@ -81,6 +117,10 @@ func runHTTPAuthz(pass *analysis.Pass) (any, error) {
 
 			return true
 		})
+
+		if readErr != nil {
+			return nil, readErr
+		}
 	}
 
 	return nil, nil
@@ -131,6 +171,10 @@ func calledFunc(pass *analysis.Pass, expr ast.Expr) *types.Func {
 
 func functionIs(fn *types.Func, pkg, name string) bool {
 	return fn != nil && fn.Pkg() != nil && fn.Pkg().Path() == pkg && fn.Name() == name
+}
+
+func packageFunctionIs(fn *types.Func, pkg, name string) bool {
+	return functionIs(fn, pkg, name) && fn.Signature().Recv() == nil
 }
 
 func isRouteMethod(fn *types.Func, pkg string) bool {
@@ -313,7 +357,7 @@ func checkHTTPAuthzCall(pass *analysis.Pass, call *ast.CallExpr) {
 	}
 
 	if call.Ellipsis.IsValid() || len(call.Args) != start+1 || !approvedHTTPHandler(pass, call.Args[start]) {
-		pass.Reportf(call.Pos(), "route must have exactly one direct authzhttp Bind, BindWithOptions, BindN, BindPrepared, or Exempt handler")
+		pass.Reportf(call.Pos(), "route must have exactly one direct httpserver.Bind(authz.Decorate(...), ...) or authzhttp.Exempt(...) handler")
 	}
 }
 
@@ -355,7 +399,7 @@ func checkHTTPAuthzMiddleware(pass *analysis.Pass, call *ast.CallExpr) {
 
 		path := fn.Pkg().Path()
 		if ((path == httpServerPackage || path == authzHTTPPackage) && strings.HasPrefix(fn.Name(), "Bind")) ||
-			functionIs(fn, authzHTTPPackage, "Exempt") {
+			packageFunctionIs(fn, authzHTTPPackage, "Exempt") {
 			pass.Reportf(arg.Pos(), "route handlers must be mounted as routes, not router middleware")
 		}
 	}
@@ -374,28 +418,83 @@ func checkHTTPAuthzWith(pass *analysis.Pass, call *ast.CallExpr) {
 }
 
 func approvedHTTPHandler(pass *analysis.Pass, expr ast.Expr) bool {
-	var call *ast.CallExpr
-	var ok bool
-
-	if call, ok = ast.Unparen(expr).(*ast.CallExpr); !ok {
-		return false
-	}
-
-	fn := calledFunc(pass, call.Fun)
-	if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != authzHTTPPackage {
-		return false
-	}
-
-	switch fn.Name() {
-	case "Bind", "BindWithOptions", "BindN", "BindPrepared":
-		return true
-	case "Exempt":
-		if len(call.Args) != 2 || pass.TypesInfo.Types[call.Args[1]].IsNil() {
-			return false
+	if call, ok := ast.Unparen(expr).(*ast.CallExpr); ok {
+		fn := calledFunc(pass, call.Fun)
+		if packageFunctionIs(fn, authzHTTPPackage, "Exempt") {
+			return true
 		}
 
-		value := pass.TypesInfo.Types[call.Args[0]].Value
-		return value != nil && value.Kind() == constant.String && strings.TrimSpace(constant.StringVal(value)) != ""
+		if packageFunctionIs(fn, httpServerPackage, "Bind") && len(call.Args) > 0 {
+			if decorated, ok := ast.Unparen(call.Args[0]).(*ast.CallExpr); ok {
+				return packageFunctionIs(calledFunc(pass, decorated.Fun), authzPackage, "Decorate")
+			}
+		}
+	}
+
+	return false
+}
+
+func exemptionHasReason(pass *analysis.Pass, file *ast.File, source []byte, exemption *ast.CallExpr, stack []ast.Node) bool {
+	if hasExemptionComment(pass, file, source, exemption.Pos()) {
+		return true
+	}
+
+	for i := len(stack) - 1; i >= 0; i-- {
+		if route, ok := stack[i].(*ast.CallExpr); ok {
+			fn := calledFunc(pass, route.Fun)
+			if !isRouteMethod(fn, httpServerPackage) || fn.Name() == "HandleWith" || route.Ellipsis.IsValid() {
+				return false
+			}
+
+			start := 1
+			if fn.Name() == "Handle" {
+				start = 2
+			}
+
+			if len(route.Args) != start+1 || ast.Unparen(route.Args[start]) != exemption || i == 0 {
+				return false
+			}
+
+			if stmt, ok := stack[i-1].(*ast.ExprStmt); ok && ast.Unparen(stmt.X) == route {
+				return hasExemptionComment(pass, file, source, stmt.Pos())
+			}
+
+			return false
+		}
+	}
+
+	return false
+}
+
+func hasExemptionComment(pass *analysis.Pass, file *ast.File, source []byte, target token.Pos) bool {
+	tf := pass.Fset.File(target)
+	position := pass.Fset.PositionFor(target, false)
+	offset := tf.Offset(target)
+	lineStart := offset
+	for lineStart > 0 && source[lineStart-1] != '\n' {
+		lineStart--
+	}
+
+	if len(bytes.TrimSpace(source[lineStart:offset])) != 0 {
+		return false
+	}
+
+	for _, group := range file.Comments {
+		for _, comment := range group.List {
+			if pass.Fset.PositionFor(comment.Pos(), false).Line != position.Line-1 || !strings.HasPrefix(comment.Text, "// authz:exempt ") {
+				continue
+			}
+
+			commentOffset := tf.Offset(comment.Pos())
+			commentStart := commentOffset
+			for commentStart > 0 && source[commentStart-1] != '\n' {
+				commentStart--
+			}
+
+			if len(bytes.TrimSpace(source[commentStart:commentOffset])) == 0 && strings.TrimSpace(strings.TrimPrefix(comment.Text, "// authz:exempt ")) != "" {
+				return true
+			}
+		}
 	}
 
 	return false
