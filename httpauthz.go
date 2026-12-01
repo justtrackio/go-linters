@@ -418,8 +418,6 @@ func checkHTTPAuthzWith(pass *analysis.Pass, call *ast.CallExpr) {
 }
 
 func approvedHTTPHandler(pass *analysis.Pass, expr ast.Expr) bool {
-	const authzPackage = "github.com/gosoline-project/authz"
-
 	if call, ok := ast.Unparen(expr).(*ast.CallExpr); ok {
 		fn := calledFunc(pass, call.Fun)
 		if packageFunctionIs(fn, authzHTTPPackage, "Exempt") {
@@ -428,7 +426,7 @@ func approvedHTTPHandler(pass *analysis.Pass, expr ast.Expr) bool {
 
 		if packageFunctionIs(fn, httpServerPackage, "Bind") && len(call.Args) > 0 {
 			if decorated, ok := ast.Unparen(call.Args[0]).(*ast.CallExpr); ok {
-				return packageFunctionIs(calledFunc(pass, decorated.Fun), authzPackage, "Decorate")
+				return packageFunctionIs(calledFunc(pass, decorated.Fun), "github.com/gosoline-project/authz", "Decorate")
 			}
 		}
 	}
