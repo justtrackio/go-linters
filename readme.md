@@ -59,6 +59,21 @@ Refresh it with `mise upgrade github:justtrackio/go-linters`, or add that comman
 A committed `mise.lock` can retain an older version.
 New releases can introduce lint failures on unchanged branches.
 
+## HTTP authorization
+
+`httpauthz` is separate from `justtrack`. To run it in CI:
+
+```sh
+go run github.com/justtrackio/go-linters/cmd/httpauthz@<version> -test=false ./...
+```
+
+In the golangci-lint bundle, register and enable `httpauthz` the same way as `justtrack` above.
+
+Routes on `httpserver.Router` must declare a policy via `httpserver.Bind(authz.Decorate(...))`
+or use `authzhttp.Exempt(handler)` with a `// authz:exempt <reason>` comment immediately above
+the route statement or the exemption call. The linter checks the decision, not its mode or contents.
+Use an inline `httpserver.With` callback with `HandleWith`. The check does not trace interface dispatch or other routers.
+
 ## Rules
 
 | Rule | Autofix support |
