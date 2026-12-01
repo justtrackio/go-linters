@@ -72,7 +72,7 @@ In the golangci-lint bundle, register and enable `httpauthz` the same way as `ju
 Routes on `httpserver.Router` must declare a policy via `httpserver.Bind(authz.Decorate(...))`
 or use `authzhttp.Exempt(handler)` with a `// authz:exempt <reason>` comment immediately above
 the route statement or the exemption call. The linter checks the decision, not its mode or contents.
-Use an inline `httpserver.With` callback with `HandleWith`. Other HTTP routers are not checked.
+Use an inline `httpserver.With` callback with `HandleWith`. The check does not trace interface dispatch or other routers.
 
 ## Rules
 
