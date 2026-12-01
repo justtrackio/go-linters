@@ -72,6 +72,36 @@ func TestBundle(t *testing.T) {
 	require.True(t, hasBundleIssueAt(issues, "testlintdata/constlocal/local.go", 4), "expected the single-use local constant diagnostic")
 	require.True(t, hasBundleIssueAt(issues, "testlintdata/gosologger/validation/types.go", 38), "expected a bundled logger format/type diagnostic")
 	require.True(t, hasBundleIssueAt(issues, "testlintdata/gosologger/validation/pointers.go", 23), "expected a bundled logger pointer diagnostic")
+	require.True(t, slices.ContainsFunc(issues, func(issue bundleLintIssue) bool {
+		return strings.HasPrefix(issue.Text, "mockerytest: ") && strings.Contains(issue.Text, "handwritten Testify mock")
+	}), "expected a bundled handwritten mock diagnostic")
+	require.True(t, slices.ContainsFunc(issues, func(issue bundleLintIssue) bool {
+		return strings.HasPrefix(issue.Text, "mockerytest: ") && strings.Contains(issue.Text, "typed EXPECT()")
+	}), "expected a bundled typed expectation diagnostic")
+
+	t.Run("generated mock layout", func(t *testing.T) {
+		config := filepath.Join(workspace, "generated.yml")
+		require.NoError(t, os.WriteFile(config, []byte(`version: "2"
+linters:
+  default: none
+  enable: [justtrack]
+  settings:
+    custom:
+      justtrack: {type: module, original-url: github.com/justtrackio/go-linters}
+  exclusions:
+    generated: disable
+`), 0o644))
+
+		const fixture = "testlintdata/mockerylayout/legacy/mocks"
+		args := lintArgs(repoRoot, false, []string{"./" + fixture})
+		args[1] = "--config=" + config
+		result := runBundleCommand(t, binary, args, sourceRoot, env)
+		require.Equal(t, 1, result.exitCode, "stdout:\n%s\nstderr:\n%s", result.stdout, result.stderr)
+		require.True(t, slices.ContainsFunc(decodeBundleIssues(t, result), func(issue bundleLintIssue) bool {
+			return issue.FromLinter == "justtrack" && strings.HasPrefix(issue.Text, "mockerylayout: ") &&
+				strings.HasSuffix(filepath.ToSlash(issue.Pos.Filename), fixture+"/mock_Repository.go")
+		}), "expected a layout diagnostic on the generated legacy mock")
+	})
 
 	fix := runBundleCommand(t, binary, lintArgs(repoRoot, true, fixablePackages), sourceRoot, env)
 	require.Equal(t, 1, fix.exitCode, "expected only withheld manual findings after --fix; stdout:\n%s\nstderr:\n%s", fix.stdout, fix.stderr)
