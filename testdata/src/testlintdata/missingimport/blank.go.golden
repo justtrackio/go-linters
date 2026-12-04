@@ -1,17 +1,18 @@
 package missingimport
 
 import (
- "time"
- "testlintdata/iferrinline/widget"
+	"testlintdata/iferrinline/widget"
+	"time"
 )
 
 func Blank() (int, error) {
- var err error
- var value time.Duration
+	var err error
 
- if value, err = widget.Duration(); err != nil {
-  return 0, err
- }
+	var value time.Duration
+	// want "if err can be inlined while keeping value"
+	if value, err = widget.Duration(); err != nil {
+		return 0, err
+	}
 
- return int(value), nil
+	return int(value), nil
 }

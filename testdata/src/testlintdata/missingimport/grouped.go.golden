@@ -9,8 +9,9 @@ import (
 
 func Grouped() (string, error) {
 	var err error
-	var value time.Duration
 
+	var value time.Duration
+	// want "if err can be inlined while keeping value"
 	if value, err = widget.Duration(); err != nil {
 		return "", err
 	}

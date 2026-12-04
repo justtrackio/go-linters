@@ -155,14 +155,18 @@ func TestBundleSelectiveInlineRules(t *testing.T) {
 				require.NoError(t, err)
 
 				aggregate := selection[0] == "justtrack"
-				if aggregate {
+				blockedAggregate := aggregate && fixture.name != "sibling-independent"
+
+				if blockedAggregate {
 					require.Equal(t, fixture.source, string(contents))
 				}
 
-				assertInlineBundleInitializers(t, contents, slices.Contains(selection, "iferrinline"), slices.Contains(selection, "okinline"))
+				errorInlined := !blockedAggregate && (aggregate || slices.Contains(selection, "iferrinline"))
+				booleanInlined := !blockedAggregate && (aggregate || slices.Contains(selection, "okinline"))
+				assertInlineBundleInitializers(t, contents, errorInlined, booleanInlined)
 				after := runBundleCommand(t, binary, inlineBundleArgs(config, false), sourceRoot, env)
 
-				if aggregate {
+				if blockedAggregate {
 					require.Equal(t, 1, after.exitCode, "stdout:\n%s\nstderr:\n%s", after.stdout, after.stderr)
 					require.Len(t, decodeBundleIssues(t, after), 2)
 				} else {
@@ -215,11 +219,7 @@ func TestBundleInlineSelectionCacheIsolation(t *testing.T) {
 			contents, err := os.ReadFile(filename)
 			require.NoError(t, err)
 
-			if aggregate {
-				require.Equal(t, selectiveInlineSiblingSource(), string(contents))
-			}
-
-			assertInlineBundleInitializers(t, contents, !aggregate, !aggregate)
+			assertInlineBundleInitializers(t, contents, true, true)
 		})
 	}
 }
@@ -310,8 +310,8 @@ func assertInlineBundleInitializers(t *testing.T, source []byte, errorInlined, b
 
 func assertInlineGuardManualIssues(t *testing.T, issues []bundleLintIssue) {
 	t.Helper()
-	expected := map[string]int{"iferrinline": 2, "okinline": 2}
-	require.Len(t, issues, 5)
+	expected := map[string]int{"iferrinline": 1, "okinline": 1}
+	require.Len(t, issues, 3)
 	privateWithoutInterface := false
 
 	for _, issue := range issues {
@@ -319,8 +319,8 @@ func assertInlineGuardManualIssues(t *testing.T, issues []bundleLintIssue) {
 
 		filename := filepath.ToSlash(issue.Pos.Filename)
 		if strings.HasSuffix(filename, "testlintdata/iferrinline/iferrinline.go") {
-			// Upstream already omitted this fix: the private concrete result
-			// has no accessible interface through which to declare it.
+			// The private concrete result has no accessible interface
+			// through which to declare it.
 			require.False(t, privateWithoutInterface)
 			require.True(t, strings.HasPrefix(issue.Text, "iferrinline:"))
 			privateWithoutInterface = true
@@ -336,6 +336,7 @@ func assertInlineGuardManualIssues(t *testing.T, issues []bundleLintIssue) {
 	}
 
 	require.True(t, privateWithoutInterface)
+
 	for _, remaining := range expected {
 		require.Zero(t, remaining)
 	}

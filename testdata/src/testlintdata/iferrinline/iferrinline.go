@@ -71,13 +71,41 @@ func MultiCompanionUnusedAfter() error {
 }
 
 func MultiCompanionUsedAfter() error {
-	x, err := bar() // want "if err can be inlined by hoisting x to var declarations at the top of the function and changing := to ="
+	x, err := bar() // want "if err can be inlined while keeping x available after the if by changing := to ="
 	if err != nil {
 		return err
 	}
 	use(x)
 	return nil
 }
+
+func RhsUsesOuterBinding() error {
+	x := 5
+	{
+		x, err := barWith(x) // want "if err can be inlined while keeping x available after the if by changing := to =; manual fix required"
+		if err != nil {
+			return err
+		}
+		use(x)
+	}
+	use(x)
+	return nil
+}
+
+type fieldHolder struct {
+	x int
+}
+
+func RhsSelectorField(s fieldHolder) error {
+	x, err := barWith(s.x) // want "if err can be inlined while keeping x available after the if by changing := to ="
+	if err != nil {
+		return err
+	}
+	use(x)
+	return nil
+}
+
+func barWith(x int) (int, error) { return x, nil }
 
 func MultiLineCallNotFlagged() error {
 	x, err := withCallback(func() int {
@@ -93,7 +121,7 @@ func MultiLineCallNotFlagged() error {
 func withCallback(fn func() int) (int, error) { return fn(), nil }
 
 func ThreeReturns() error {
-	s, ok, err := three() // want "if err can be inlined by hoisting s, ok to var declarations at the top of the function and changing := to ="
+	s, ok, err := three() // want "if err can be inlined while keeping s, ok available after the if by changing := to ="
 	if err != nil {
 		return err
 	}
@@ -106,7 +134,7 @@ func use2(string, bool) {}
 func three() (string, bool, error) { return "", false, nil }
 
 func MultiErrReused() error {
-	x, err := bar() // want "if err can be inlined by hoisting x to var declarations at the top of the function and changing := to ="
+	x, err := bar() // want "if err can be inlined while keeping x available after the if by changing := to ="
 	if err != nil {
 		return err
 	}
@@ -117,11 +145,11 @@ func MultiErrReused() error {
 }
 
 func ConsecutiveErrSites() error {
-	a, err := bar() // want "if err can be inlined by hoisting a to var declarations at the top of the function and changing := to ="
+	a, err := bar() // want "if err can be inlined while keeping a available after the if by changing := to ="
 	if err != nil {
 		return err
 	}
-	b, err := bar() // want "if err can be inlined by hoisting b to var declarations at the top of the function and changing := to ="
+	b, err := bar() // want "if err can be inlined while keeping b available after the if by changing := to ="
 	if err != nil {
 		return err
 	}
@@ -134,7 +162,7 @@ func ExistingVarBlock() error {
 	var err error
 	var existing int
 
-	a, err := bar() // want "if err can be inlined by hoisting a to var declarations at the top of the function and changing := to ="
+	a, err := bar() // want "if err can be inlined while keeping a available after the if by changing := to ="
 	if err != nil {
 		return err
 	}
@@ -148,7 +176,7 @@ type holder struct {
 }
 
 func PackageShadow() (*holder, error) {
-	widget, err := widget.New() // want "if err can be inlined by hoisting widget \\(renamed to service to avoid shadowing\\) to var declarations at the top of the function and changing := to ="
+	widget, err := widget.New() // want "if err can be inlined while keeping widget available after the if by changing := to =; manual fix required"
 	if err != nil {
 		return nil, err
 	}
@@ -157,7 +185,7 @@ func PackageShadow() (*holder, error) {
 
 func ParamShadow(svc *widget.Service) error {
 	useService(svc)
-	svc, err := widget.With(svc) // want "if err can be inlined by hoisting svc to var declarations at the top of the function and changing := to ="
+	svc, err := widget.With(svc) // want "if err can be inlined while keeping svc available after the if by changing := to ="
 	if err != nil {
 		return err
 	}
@@ -171,7 +199,7 @@ func ExistingVarBlockReorder() error {
 	var x int
 	var err error
 
-	a, err := bar() // want "if err can be inlined by hoisting a to var declarations at the top of the function and changing := to ="
+	a, err := bar() // want "if err can be inlined while keeping a available after the if by changing := to ="
 	if err != nil {
 		return err
 	}
@@ -183,7 +211,7 @@ func ExistingVarBlockReorder() error {
 
 func NamedReturnErrNestedBlock(items []int) (err error) {
 	for _, item := range items {
-		a, err := bar() // want "if err can be inlined by hoisting a to var declarations at the top of the function and changing := to ="
+		a, err := bar() // want "if err can be inlined while keeping a available after the if by changing := to ="
 		if err != nil {
 			return err
 		}
@@ -195,7 +223,7 @@ func NamedReturnErrNestedBlock(items []int) (err error) {
 
 func ParamErrNestedBlock(err error) error {
 	for i := 0; i < 3; i++ {
-		a, err := bar() // want "if err can be inlined by hoisting a to var declarations at the top of the function and changing := to ="
+		a, err := bar() // want "if err can be inlined while keeping a available after the if by changing := to ="
 		if err != nil {
 			return err
 		}
@@ -238,7 +266,7 @@ func AssignNamedReturn() (status int, err error) {
 type clientHolder struct{ client widget.Querier }
 
 func PrivateClient() (*clientHolder, error) {
-	client, err := widget.ProvideClient() // want "if err can be inlined by hoisting client to var declarations at the top of the function and changing := to ="
+	client, err := widget.ProvideClient() // want "if err can be inlined while keeping client available after the if by changing := to ="
 	if err != nil {
 		return nil, err
 	}
@@ -250,7 +278,7 @@ func PrivateClient() (*clientHolder, error) {
 }
 
 func PrivateWithoutInterface() error {
-	value, err := widget.NewPrivate() // want "if err can be inlined by hoisting value to var declarations at the top of the function and changing := to ="
+	value, err := widget.NewPrivate() // want "if err can be inlined while keeping value available after the if by changing := to ="
 	if err != nil {
 		return err
 	}

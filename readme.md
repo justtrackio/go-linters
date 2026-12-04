@@ -324,17 +324,24 @@ if err != nil { ... }
 if x, err := bar(); err != nil { ... }
 ```
 
-When a companion variable (e.g. `x`) is used after the `if`, the fix hoists the
-variables to declarations at the top of the enclosing function and switches
-the assignment to `=`:
+When a companion variable (e.g. `x`) is used after the `if`, the fix declares
+it immediately before the `if` and switches the assignment to `=`. A newly
+declared error or `ok` variable may stay at the top of the function when that
+preserves its original binding:
 
 ```go
-var x SomeType
 var err error
 // ...
+
+var x SomeType
 if x, err = bar(); err != nil { ... }
 use(x)
 ```
+
+If a local name hides the companion's type or package, the fix declares that
+companion at the function top when the assignment is directly in the function
+body and the move is safe. Inside a nested block or loop, the diagnostic
+remains without an automatic fix so the binding is not moved across scopes.
 
 ### Autofix
 
@@ -347,10 +354,13 @@ cd /path/to/some/other/repo
 /path/to/go-linters/bin/golangci-lint run --fix ./...
 ```
 
-New declarations retain the existing function-top hoisting, renames, imports,
-and type rendering. Existing leading `var` declarations remain unchanged;
-generated declarations follow them. Initializers, inferred types, grouped
-declarations, comments, and evaluation order are preserved.
+If declaring a local binding would shadow a name used by the assignment's
+right-hand side, the diagnostic requires a manual fix instead of inventing a
+new variable name. Safe fixes preserve required imports and type rendering.
+Existing leading `var` declarations remain unchanged; generated top declarations
+follow them. In nested blocks, the fix declares new bindings before the `if`
+when moving them to function scope would change their meaning. Initializers,
+inferred types, grouped declarations, comments, and evaluation order are preserved.
 
 When an inferred result has a private type from another package, the existing
 fix can use an exported interface that preserves its public methods. If no such
@@ -651,13 +661,15 @@ if event, ok := NormalizeDenormalizeEventType(s.events, eventType); !ok {
 }
 ```
 
-When `event` is used afterward, it declares `event` and `ok` at the top of the
-function and uses `=` so the value remains available:
+When `event` is used afterward, it declares `event` before the `if` and uses
+`=` so the value remains available. A newly declared `ok` may be placed at the
+top of the function when safe:
 
 ```go
 var ok bool
-var event EventType
 // ...
+
+var event EventType
 if event, ok = NormalizeDenormalizeEventType(s.events, eventType); !ok {
     return SetupTableStatus{}, newBadRequestError("eventType is not configured")
 }

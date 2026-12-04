@@ -4,11 +4,11 @@ import "testlintdata/iferrinline/widget"
 
 func Capacity() (int, error) {
 	time := 1
-	value, err := widget.Duration() // want "if err can be inlined by hoisting value"
+	value, err := widget.Duration() // want "if err can be inlined while keeping value"
 	if err != nil {
 		return 0, err
 	}
-	count, err := convert(int(value)) // want "if err can be inlined by hoisting count"
+	count, err := convert(int(value)) // want "if err can be inlined while keeping count"
 	if err != nil {
 		return 0, err
 	}
@@ -18,7 +18,7 @@ func Capacity() (int, error) {
 func convert(value int) (int, error) { return value, nil }
 
 func Other() (int, error) {
-	value, err := widget.Duration() // want "if err can be inlined by hoisting value"
+	value, err := widget.Duration() // want "if err can be inlined while keeping value"
 	if err != nil {
 		return 0, err
 	}

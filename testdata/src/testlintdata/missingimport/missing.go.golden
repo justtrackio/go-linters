@@ -7,14 +7,17 @@ import (
 
 func Capacity() (int, error) {
 	var err error
-	var value time2.Duration
-	var count int
 
 	time := 1
+
+	var value time2.Duration
+	// want "if err can be inlined while keeping value"
 	if value, err = widget.Duration(); err != nil {
 		return 0, err
 	}
 
+	var count int
+	// want "if err can be inlined while keeping count"
 	if count, err = convert(int(value)); err != nil {
 		return 0, err
 	}
@@ -26,8 +29,9 @@ func convert(value int) (int, error) { return value, nil }
 
 func Other() (int, error) {
 	var err error
-	var value time2.Duration
 
+	var value time2.Duration
+	// want "if err can be inlined while keeping value"
 	if value, err = widget.Duration(); err != nil {
 		return 0, err
 	}
