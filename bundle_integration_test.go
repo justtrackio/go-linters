@@ -310,35 +310,36 @@ func assertInlineBundleInitializers(t *testing.T, source []byte, errorInlined, b
 
 func assertInlineGuardManualIssues(t *testing.T, issues []bundleLintIssue) {
 	t.Helper()
-	expected := map[string]int{"iferrinline": 1, "okinline": 1}
-	require.Len(t, issues, 3)
-	privateWithoutInterface := false
+	expected := map[string]map[string]int{
+		"testlintdata/iferrinline/iferrinline.go": {"iferrinline": 3},
+		"testlintdata/inlineguard/inlineguard.go": {"iferrinline": 1, "okinline": 1},
+		"testlintdata/okinline/okinline.go":       {"okinline": 1},
+	}
+	require.Len(t, issues, 6)
 
 	for _, issue := range issues {
 		require.Equal(t, "justtrack", issue.FromLinter)
-
 		filename := filepath.ToSlash(issue.Pos.Filename)
-		if strings.HasSuffix(filename, "testlintdata/iferrinline/iferrinline.go") {
-			// The private concrete result has no accessible interface
-			// through which to declare it.
-			require.False(t, privateWithoutInterface)
-			require.True(t, strings.HasPrefix(issue.Text, "iferrinline:"))
-			privateWithoutInterface = true
-		} else {
-			require.True(t, strings.HasSuffix(filename, "testlintdata/inlineguard/inlineguard.go"))
-			rule, _, found := strings.Cut(issue.Text, ":")
-			require.True(t, found)
-			require.Positive(t, expected[rule], "unexpected manual finding from %s", rule)
-			expected[rule]--
+		rule, _, found := strings.Cut(issue.Text, ":")
+		require.True(t, found)
+		matched := false
+
+		for path, rules := range expected {
+			if strings.HasSuffix(filename, path) && rules[rule] > 0 {
+				rules[rule]--
+				matched = true
+				break
+			}
 		}
 
+		require.True(t, matched, "unexpected manual finding at %s: %s", filename, issue.Text)
 		require.Contains(t, issue.Text, "manual fix required")
 	}
 
-	require.True(t, privateWithoutInterface)
-
-	for _, remaining := range expected {
-		require.Zero(t, remaining)
+	for _, rules := range expected {
+		for _, remaining := range rules {
+			require.Zero(t, remaining)
+		}
 	}
 }
 

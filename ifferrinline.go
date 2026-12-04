@@ -100,6 +100,7 @@ func collectInlineCandidates(pass *analysis.Pass, file *ast.File, checkedVariabl
 				if len(c.hoistNames) > 0 {
 					c.followingCompanion = adjacentInlineCompanion(pass, file, block, i)
 				}
+
 				candidates = append(candidates, c)
 			}
 		}
@@ -114,10 +115,12 @@ func adjacentInlineCompanion(pass *analysis.Pass, file *ast.File, block *ast.Blo
 	if i+3 >= len(block.List) {
 		return false
 	}
+
 	next, ok := matchPattern(pass, file, block, i+2, checkedError)
 	if ok && len(next.hoistNames) > 0 {
 		return true
 	}
+
 	next, ok = matchPattern(pass, file, block, i+2, checkedOk)
 	return ok && len(next.hoistNames) > 0
 }
@@ -270,9 +273,11 @@ func matchPattern(pass *analysis.Pass, file *ast.File, block *ast.BlockStmt, i i
 		hoistNames: hoist,
 		block:      block,
 	}
+
 	if i > 0 {
 		c.previous = block.List[i-1]
 	}
+
 	if len(hoist) == 0 {
 		return c, true
 	}
@@ -312,84 +317,6 @@ func assignmentCompanions(pass *analysis.Pass, assign *ast.AssignStmt, checked *
 	return companions, hasCheck
 }
 
-func candidateOwnObjs(pass *analysis.Pass, assign *ast.AssignStmt) map[types.Object]bool {
-	var ok bool
-	var id *ast.Ident
-
-	objs := map[types.Object]bool{}
-	if pass.TypesInfo == nil {
-		return objs
-	}
-
-	for _, e := range assign.Lhs {
-		if id, ok = e.(*ast.Ident); !ok {
-			continue
-		}
-
-		if obj := pass.TypesInfo.Defs[id]; obj != nil {
-			objs[obj] = true
-		}
-	}
-
-	return objs
-}
-
-// hoistWouldShadow reports whether introducing `var name ...` at the top of
-// fnBody would change the meaning of an existing reference. Hoisting moves a
-// binding from the inner :=' scope (effective after the assignment) to the
-// outer function-body scope (effective from the very start of the body), so
-// any reference to `name` that originally resolved to a parameter, import,
-// or other outer-scope binding would now resolve to the new variable.
-func hoistWouldShadow(pass *analysis.Pass, fnBody *ast.BlockStmt, name string, ownObjs map[types.Object]bool) bool {
-	if pass.TypesInfo == nil {
-		return true
-	}
-
-	skipSel := map[*ast.Ident]bool{}
-	ast.Inspect(fnBody, func(n ast.Node) bool {
-		if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel != nil {
-			skipSel[sel.Sel] = true
-		}
-
-		return true
-	})
-
-	var shadow bool
-	ast.Inspect(fnBody, func(n ast.Node) bool {
-		if shadow {
-			return false
-		}
-
-		id, ok := n.(*ast.Ident)
-		if !ok || id.Name != name || skipSel[id] {
-			return true
-		}
-
-		obj := pass.TypesInfo.Uses[id]
-		if obj == nil {
-			return true
-		}
-
-		if ownObjs[obj] {
-			return true
-		}
-
-		if v, ok := obj.(*types.Var); ok && v.IsField() {
-			return true
-		}
-
-		if obj.Pos() < fnBody.Pos() || obj.Pos() >= fnBody.End() {
-			shadow = true
-
-			return false
-		}
-
-		return true
-	})
-
-	return shadow
-}
-
 func computeDeclEdit(pass *analysis.Pass, file *ast.File, imports map[string]string, originalImports map[string]string, usedImportNames map[string]bool, candidates []candidate, idxs []int) (inlineDeclEdits, bool) {
 	var ok bool
 	var newCollected []hoistDeclaration
@@ -406,6 +333,7 @@ func computeDeclEdit(pass *analysis.Pass, file *ast.File, imports map[string]str
 	allNames, topStmts := collectVarContext(fnBody)
 	topPos := fnBody.Lbrace + 1
 	canPlaceTop := true
+
 	if len(topStmts) > 0 {
 		topPos, _, canPlaceTop = hoistInsertionPosition(pass, file, fnBody, topStmts)
 	}
@@ -527,6 +455,84 @@ candidateLoop:
 	return result, true
 }
 
+func candidateOwnObjs(pass *analysis.Pass, assign *ast.AssignStmt) map[types.Object]bool {
+	var ok bool
+	var id *ast.Ident
+
+	objs := map[types.Object]bool{}
+	if pass.TypesInfo == nil {
+		return objs
+	}
+
+	for _, e := range assign.Lhs {
+		if id, ok = e.(*ast.Ident); !ok {
+			continue
+		}
+
+		if obj := pass.TypesInfo.Defs[id]; obj != nil {
+			objs[obj] = true
+		}
+	}
+
+	return objs
+}
+
+// hoistWouldShadow reports whether introducing `var name ...` at the top of
+// fnBody would change the meaning of an existing reference. Hoisting moves a
+// binding from the inner :=' scope (effective after the assignment) to the
+// outer function-body scope (effective from the very start of the body), so
+// any reference to `name` that originally resolved to a parameter, import,
+// or other outer-scope binding would now resolve to the new variable.
+func hoistWouldShadow(pass *analysis.Pass, fnBody *ast.BlockStmt, name string, ownObjs map[types.Object]bool) bool {
+	if pass.TypesInfo == nil {
+		return true
+	}
+
+	skipSel := map[*ast.Ident]bool{}
+	ast.Inspect(fnBody, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok && sel.Sel != nil {
+			skipSel[sel.Sel] = true
+		}
+
+		return true
+	})
+
+	var shadow bool
+	ast.Inspect(fnBody, func(n ast.Node) bool {
+		if shadow {
+			return false
+		}
+
+		id, ok := n.(*ast.Ident)
+		if !ok || id.Name != name || skipSel[id] {
+			return true
+		}
+
+		obj := pass.TypesInfo.Uses[id]
+		if obj == nil {
+			return true
+		}
+
+		if ownObjs[obj] {
+			return true
+		}
+
+		if v, ok := obj.(*types.Var); ok && v.IsField() {
+			return true
+		}
+
+		if obj.Pos() < fnBody.Pos() || obj.Pos() >= fnBody.End() {
+			shadow = true
+
+			return false
+		}
+
+		return true
+	})
+
+	return shadow
+}
+
 // A declaration before the if becomes visible to the assignment right-hand side. A short
 // declaration would not expose its new bindings until after the right-hand side runs.
 func localDeclarationShadowsRhs(pass *analysis.Pass, assign *ast.AssignStmt, declared *ast.Ident) bool {
@@ -542,6 +548,7 @@ func localDeclarationShadowsRhs(pass *analysis.Pass, assign *ast.AssignStmt, dec
 			if !ok || used.Name != declared.Name {
 				return true
 			}
+
 			if len(stack) > 0 {
 				if selector, ok := stack[len(stack)-1].(*ast.SelectorExpr); ok && selector.Sel == used {
 					return true
@@ -575,6 +582,8 @@ func localDeclarationShadowsRhs(pass *analysis.Pass, assign *ast.AssignStmt, dec
 // A generated type must resolve to the same kinds of names at its insertion
 // point. An intervening local variable can hide a package or a named type.
 func typeReferencesShadowed(pass *analysis.Pass, file *ast.File, pos token.Pos, typeText string, expected types.Type) bool {
+	var err error
+
 	if pass.TypesInfo == nil {
 		return false
 	}
@@ -584,8 +593,8 @@ func typeReferencesShadowed(pass *analysis.Pass, file *ast.File, pos token.Pos, 
 		return false
 	}
 
-	expr, err := parser.ParseExpr(typeText)
-	if err != nil {
+	var expr ast.Expr
+	if expr, err = parser.ParseExpr(typeText); err != nil {
 		return false
 	}
 
@@ -593,18 +602,22 @@ func typeReferencesShadowed(pass *analysis.Pass, file *ast.File, pos token.Pos, 
 	if scope == nil {
 		scope = fileScope
 	}
+
 	expectedNames := unqualifiedTypeNames(expected, pass.Pkg, file)
 
 	shadowed := false
 	ast.PreorderStack(expr, nil, func(node ast.Node, stack []ast.Node) bool {
+		var ok bool
+
 		if shadowed {
 			return false
 		}
 
-		id, ok := node.(*ast.Ident)
-		if !ok {
+		var id *ast.Ident
+		if id, ok = node.(*ast.Ident); !ok {
 			return true
 		}
+
 		packageName := false
 		if len(stack) > 0 {
 			switch parent := stack[len(stack)-1].(type) {
@@ -612,6 +625,7 @@ func typeReferencesShadowed(pass *analysis.Pass, file *ast.File, pos token.Pos, 
 				if parent.Sel == id {
 					return true
 				}
+
 				packageName = parent.X == id
 			case *ast.Field:
 				if slices.Contains(parent.Names, id) {
@@ -659,6 +673,7 @@ func unqualifiedTypeNames(typ types.Type, current *types.Package, file *ast.File
 	names := map[string]types.Object{}
 	seen := map[types.Type]bool{}
 	dotImports := map[string]bool{}
+
 	for _, spec := range file.Imports {
 		if spec.Name == nil || spec.Name.Name != "." {
 			continue
@@ -669,6 +684,7 @@ func unqualifiedTypeNames(typ types.Type, current *types.Package, file *ast.File
 			dotImports[path] = true
 		}
 	}
+
 	record := func(obj *types.TypeName) {
 		if obj.Pkg() == current || obj.Pkg() != nil && dotImports[obj.Pkg().Path()] || types.Universe.Lookup(obj.Name()) == obj {
 			names[obj.Name()] = obj
@@ -727,6 +743,7 @@ func unqualifiedTypeNames(typ types.Type, current *types.Package, file *ast.File
 			for method := range typ.Methods() {
 				visit(method.Type())
 			}
+
 			for embedded := range typ.EmbeddedTypes() {
 				visit(embedded)
 			}
@@ -814,22 +831,28 @@ func renderLocalDeclarations(pass *analysis.Pass, previous ast.Stmt, assign *ast
 
 	var b strings.Builder
 	pos := assign.Pos()
+
 	if !inline {
 		pos = lineStart
 		for priorLine := line - 1; priorLine > 0; priorLine-- {
 			priorStart := file.Offset(file.LineStart(priorLine))
+
 			priorEnd := file.Offset(file.LineStart(priorLine + 1))
 			if priorStart < 0 || priorEnd > len(source) || priorStart > priorEnd {
 				return declEdit{}, false
 			}
+
 			if len(bytes.TrimSpace(source[priorStart:priorEnd])) != 0 {
 				break
 			}
+
 			pos = file.LineStart(priorLine)
 		}
+
 		if pos != lineStart || (previous != nil && file.Line(previous.End()) == line-1) {
 			b.WriteByte('\n')
 		}
+
 		b.Write(indent)
 	}
 
@@ -1168,6 +1191,7 @@ func buildScopedInlineFix(pass *analysis.Pass, c candidate, edit inlineDeclEdits
 	tokOff := pass.Fset.Position(c.assign.TokPos).Offset
 
 	endOff := pass.Fset.Position(c.assign.End()).Offset
+
 	ifOff := pass.Fset.Position(c.ifStmt.Pos()).Offset
 	if startOff < 0 || ifOff > len(src) || endOff > ifOff || tokOff+2 > endOff || tokOff < startOff {
 		return analysis.SuggestedFix{}, false
@@ -1193,10 +1217,12 @@ func buildScopedInlineFix(pass *analysis.Pass, c candidate, edit inlineDeclEdits
 
 	localEdit := edit.candidates[c.assign].local
 	localText := []byte(localEdit.text)
+
 	between := bytes.TrimLeft(src[endOff:ifOff], " \t\r\n")
 	if len(bytes.TrimSpace(between)) > 0 {
 		localText = append(localText, between...)
 	}
+
 	edits = append(edits,
 		analysis.TextEdit{
 			Pos:     localEdit.pos,
@@ -1209,6 +1235,7 @@ func buildScopedInlineFix(pass *analysis.Pass, c candidate, edit inlineDeclEdits
 			NewText: insert,
 		},
 	)
+
 	if !c.followingCompanion {
 		edits = append(edits, analysis.TextEdit{
 			Pos:     c.ifStmt.End(),

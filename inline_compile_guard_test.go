@@ -604,9 +604,11 @@ func f() {
 	_ = ok
 }`
 			secondName := "err"
+
 			if fixture.name == "different rules" {
 				secondName = "ok"
 			}
+
 			source = strings.Replace(source, "SECOND", secondName, 1)
 			source = strings.Replace(source, "SECOND_CALL", fixture.secondCall, 1)
 			source = strings.Replace(source, "SECOND_IF", fixture.secondIf, 1)
@@ -616,12 +618,14 @@ func f() {
 
 			require.NoError(t, err)
 			var edits []analysis.TextEdit
+
 			for _, rule := range []string{"iferrinline", "okinline"} {
 				for _, diagnostic := range result.(*inlineCompilePlan).diagnostics[rule] {
 					require.Len(t, diagnostic.SuggestedFixes, 1, "%s: %s", rule, diagnostic.Message)
 					edits = append(edits, diagnostic.SuggestedFixes[0].TextEdits...)
 				}
 			}
+
 			fixed := inlineTestEditedSources(t, pass, edits)["fixture.go"]
 
 			require.Contains(t, fixed, "if a, err = pair(); err != nil { return }\n\n\tvar b int\n\tif b, "+secondName+" = "+fixture.secondCall+"; "+fixture.secondIf)

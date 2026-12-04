@@ -57,37 +57,6 @@ func (group *inlineFixGroup) root() *inlineFixGroup {
 	return group
 }
 
-func mergeInlineFixGroups(first, second *inlineFixGroup) *inlineFixGroup {
-	if first == nil {
-		if second == nil {
-			return nil
-		}
-
-		return second.root()
-	}
-
-	first = first.root()
-	if second == nil {
-		return first
-	}
-
-	second = second.root()
-	if first == second {
-		return first
-	}
-
-	if first.order > second.order {
-		first, second = second, first
-	}
-
-	first.indices = append(first.indices, second.indices...)
-	first.edits = append(first.edits, second.edits...)
-	first.conflict = first.conflict || second.conflict
-	second.parent = first
-
-	return first
-}
-
 func buildInlineCompilePlanForRules(pass *analysis.Pass, rules []inlineRule) (any, error) {
 	// Reuse the driver's overlay bytes for staging and all validation passes.
 	if pass.ReadFile != nil {
@@ -213,6 +182,7 @@ func buildInlineCompilePlanForRules(pass *analysis.Pass, rules []inlineRule) (an
 			independentGroups = append(independentGroups, group)
 		}
 	}
+
 	groups = independentGroups
 
 	hasEdits := false
@@ -407,6 +377,37 @@ func encodeInlineImportOwner(pass *analysis.Pass, file *ast.File, edits []analys
 
 	text = append(text, source[cursor:tokenFile.Offset(end)]...)
 	return []analysis.TextEdit{{Pos: start, End: end, NewText: text}}, nil
+}
+
+func mergeInlineFixGroups(first, second *inlineFixGroup) *inlineFixGroup {
+	if first == nil {
+		if second == nil {
+			return nil
+		}
+
+		return second.root()
+	}
+
+	first = first.root()
+	if second == nil {
+		return first
+	}
+
+	second = second.root()
+	if first == second {
+		return first
+	}
+
+	if first.order > second.order {
+		first, second = second, first
+	}
+
+	first.indices = append(first.indices, second.indices...)
+	first.edits = append(first.edits, second.edits...)
+	first.conflict = first.conflict || second.conflict
+	second.parent = first
+
+	return first
 }
 
 func inlinePlansCompile(checker *inlinePackageChecker, groups []*inlineFixGroup) bool {
