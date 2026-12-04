@@ -9,7 +9,7 @@ func initial() T { return 1 }
 func f() {
 	item := initial()
 	type T string
-	result, err := provider.Composite(item)
+	result, err := provider.Composite(item) // want "if err can be inlined while keeping result available after the if"
 	if err != nil {
 		return
 	}

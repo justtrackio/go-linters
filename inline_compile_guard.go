@@ -193,7 +193,9 @@ func buildInlineCompilePlanForRules(pass *analysis.Pass, rules []inlineRule) (an
 	if !hasEdits {
 		for rule, diagnostics := range plan.diagnostics {
 			for i := range diagnostics {
-				diagnostics[i].Message += "; manual fix required (original automatic edits unavailable)"
+				if !strings.Contains(diagnostics[i].Message, "; manual fix required") {
+					diagnostics[i].Message += "; manual fix required (original automatic edits unavailable)"
+				}
 			}
 
 			plan.diagnostics[rule] = diagnostics
@@ -253,7 +255,7 @@ func buildInlineCompilePlanForRules(pass *analysis.Pass, rules []inlineRule) (an
 				d.SuggestedFixes = nil
 			}
 
-			if len(d.SuggestedFixes) == 0 {
+			if len(d.SuggestedFixes) == 0 && !strings.Contains(d.Message, "; manual fix required") {
 				d.Message += "; manual fix required (automatic edit unavailable or unsafe)"
 			}
 		}
