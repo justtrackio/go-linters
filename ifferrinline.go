@@ -68,10 +68,11 @@ type inlineDeclEdits struct {
 }
 
 type candidateDeclEdit struct {
-	local   declEdit
-	top     bool
-	imports bool
-	blocked bool
+	local        declEdit
+	top          bool
+	imports      bool
+	blocked      bool
+	manualReason string
 }
 
 // runInlineCheck shares scope preservation and suggested fixes between the
@@ -171,6 +172,8 @@ func reportInlineCandidates(pass *analysis.Pass, analyzerName string, candidates
 			}
 
 			diag.SuggestedFixes = []analysis.SuggestedFix{fix}
+		} else if reason := declarations[c.fnBody].candidates[c.assign].manualReason; reason != "" {
+			diag.Message += "; manual fix required (" + reason + ")"
 		}
 
 		pass.Report(diag)
@@ -410,8 +413,11 @@ candidateLoop:
 					continue candidateLoop
 				}
 
-				if localDeclarationShadowsRhs(pass, c.assign, id) {
-					result.candidates[c.assign] = candidateDeclEdit{blocked: true}
+				if reason := localDeclarationShadowReason(pass, c.assign, id); reason != "" {
+					result.candidates[c.assign] = candidateDeclEdit{
+						blocked:      true,
+						manualReason: reason,
+					}
 					continue candidateLoop
 				}
 
@@ -535,12 +541,12 @@ func hoistWouldShadow(pass *analysis.Pass, fnBody *ast.BlockStmt, name string, o
 
 // A declaration before the if becomes visible to the assignment right-hand side. A short
 // declaration would not expose its new bindings until after the right-hand side runs.
-func localDeclarationShadowsRhs(pass *analysis.Pass, assign *ast.AssignStmt, declared *ast.Ident) bool {
+func localDeclarationShadowReason(pass *analysis.Pass, assign *ast.AssignStmt, declared *ast.Ident) string {
 	declaredObj := pass.TypesInfo.Defs[declared]
 	for _, expr := range assign.Rhs {
-		var shadow bool
+		var shadowedObj types.Object
 		ast.PreorderStack(expr, nil, func(node ast.Node, stack []ast.Node) bool {
-			if shadow {
+			if shadowedObj != nil {
 				return false
 			}
 
@@ -564,19 +570,23 @@ func localDeclarationShadowsRhs(pass *analysis.Pass, assign *ast.AssignStmt, dec
 					return true
 				}
 
-				shadow = true
+				shadowedObj = obj
 				return false
 			}
 
 			return true
 		})
 
-		if shadow {
-			return true
+		if shadowedObj != nil {
+			if _, ok := shadowedObj.(*types.PkgName); ok {
+				return "rename " + declared.Name + " so the right-hand side can still refer to the " + declared.Name + " package"
+			}
+
+			return "rename " + declared.Name + " so the right-hand side keeps using its outer binding"
 		}
 	}
 
-	return false
+	return ""
 }
 
 // A generated type must resolve to the same kinds of names at its insertion

@@ -1155,13 +1155,31 @@ func TestInlineCompileGuardKeepsImportOwnerIndependentOfLocalFix(t *testing.T) {
 
 func TestInlineCompileGuardKeepsTopDeclarationIndependentOfImportFix(t *testing.T) {
 	pass := inlineLoadedTestPass(t, "testlintdata/inlineguardtopimportisolation")
+	functions := map[string]*ast.FuncDecl{}
+
+	for _, declaration := range pass.Files[0].Decls {
+		if function, ok := declaration.(*ast.FuncDecl); ok {
+			functions[function.Name.Name] = function
+		}
+	}
 
 	result, err := buildInlineCompilePlan(pass)
 
 	require.NoError(t, err)
 	diagnostics := result.(*inlineCompilePlan).diagnostics["iferrinline"]
 	require.Len(t, diagnostics, 2)
+
+	for i, name := range []string{"safeTop", "unsafeImportTop"} {
+		function, ok := functions[name]
+		require.True(t, ok)
+		require.GreaterOrEqual(t, diagnostics[i].Pos, function.Pos())
+		require.Less(t, diagnostics[i].Pos, function.End())
+	}
+
+	require.Contains(t, diagnostics[0].Message, "if err can be inlined")
 	require.Len(t, diagnostics[0].SuggestedFixes, 1)
+	require.Contains(t, diagnostics[1].Message, "if err can be inlined")
+	require.Contains(t, diagnostics[1].Message, "manual fix required")
 	require.Empty(t, diagnostics[1].SuggestedFixes)
 
 	checker, err := newInlinePackageChecker(pass)

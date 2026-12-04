@@ -7,7 +7,7 @@ type T int
 func pair() (int, error) { return 1, nil }
 
 func safeTop() {
-	item, err := pair()
+	item, err := pair() // want "if err can be inlined while keeping item available after the if"
 	if err != nil {
 		return
 	}
@@ -17,7 +17,7 @@ func safeTop() {
 func unsafeImportTop() {
 	var T int
 	item := initial()
-	bad, imported, err := provider.Triple(item)
+	bad, imported, err := provider.Triple(item) // want "manual fix required"
 	if err != nil {
 		return
 	}

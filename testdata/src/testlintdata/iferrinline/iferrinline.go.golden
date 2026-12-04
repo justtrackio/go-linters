@@ -82,7 +82,7 @@ func MultiCompanionUsedAfter() error {
 func RhsUsesOuterBinding() error {
 	x := 5
 	{
-		x, err := barWith(x) // want "if err can be inlined while keeping x available after the if by changing := to =; manual fix required"
+		x, err := barWith(x) // want "if err can be inlined while keeping x available after the if by changing := to =; manual fix required \\(rename x so the right-hand side keeps using its outer binding\\)"
 		if err != nil {
 			return err
 		}
@@ -197,7 +197,7 @@ type holder struct {
 }
 
 func PackageShadow() (*holder, error) {
-	widget, err := widget.New() // want "if err can be inlined while keeping widget available after the if by changing := to =; manual fix required"
+	widget, err := widget.New() // want "if err can be inlined while keeping widget available after the if by changing := to =; manual fix required \\(rename widget so the right-hand side can still refer to the widget package\\)"
 	if err != nil {
 		return nil, err
 	}

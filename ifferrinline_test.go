@@ -28,6 +28,13 @@ func TestIfErrInline(t *testing.T) {
 	require.NoError(t, err)
 
 	analysistest.RunWithSuggestedFixes(t, testdataDir(t), analyzers[0], "testlintdata/iferrinline", "testlintdata/missingimport")
+	analysistest.Run(
+		t,
+		testdataDir(t),
+		analyzers[0],
+		"testlintdata/inlineguardtopimportisolation",
+		"testlintdata/inlineguardshadowing",
+	)
 }
 
 func testdataDir(t *testing.T) string {

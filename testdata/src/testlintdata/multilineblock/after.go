@@ -94,8 +94,9 @@ func cleanupWithInit() {
 }
 
 func cleanupWithAssignmentInit() error {
-	var f *os.File
 	var err error
+
+	var f *os.File
 	if f, err = os.Open("file"); err != nil {
 		return err
 	}
