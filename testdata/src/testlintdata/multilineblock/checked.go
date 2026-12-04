@@ -68,3 +68,24 @@ func checked(flag bool) {
 }
 
 func inspect() (status, int, int, error) { return status{}, 0, 0, nil }
+
+func declaredInitializer() {
+	var result status
+	var err error
+	if result, _, _, err = inspect(); err != nil {
+		return
+	}
+
+	_ = result
+}
+
+func unrelatedInitializer(flag bool) {
+	var result status
+	var err error
+	if result, _, _, err = inspect(); flag { // want "missing blank line before control block"
+		return
+	}
+
+	_ = result
+	_ = err
+}

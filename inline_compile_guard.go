@@ -45,6 +45,16 @@ type inlineFixGroup struct {
 	indices  []int
 	edits    []analysis.TextEdit
 	conflict bool
+	parent   *inlineFixGroup
+	order    int
+}
+
+func (group *inlineFixGroup) root() *inlineFixGroup {
+	for group.parent != nil {
+		group = group.parent
+	}
+
+	return group
 }
 
 func buildInlineCompilePlanForRules(pass *analysis.Pass, rules []inlineRule) (any, error) {
@@ -82,8 +92,8 @@ func buildInlineCompilePlanForRules(pass *analysis.Pass, rules []inlineRule) (an
 			sharedInsertions := map[token.Pos]bool{}
 
 			for _, declaration := range declarations {
-				if declaration.pos == declaration.end && declaration.text != "" {
-					sharedInsertions[declaration.pos] = true
+				if declaration.top.pos == declaration.top.end && declaration.top.text != "" {
+					sharedInsertions[declaration.top.pos] = true
 				}
 			}
 
@@ -117,23 +127,39 @@ func buildInlineCompilePlanForRules(pass *analysis.Pass, rules []inlineRule) (an
 			for i, c := range candidates {
 				d := plan.diagnostics[rule.name][start+i]
 				var group *inlineFixGroup
+				declaration := declarations[c.fnBody]
+				candidateEdit := declaration.candidates[c.assign]
+				sharedOwner := len(c.hoistNames) > 0 && !candidateEdit.blocked
+				sharedTop := candidateEdit.top
+				sharedImport := len(importEdits) > 0 && candidateEdit.imports
 
-				if len(c.hoistNames) > 0 {
-					if len(importEdits) > 0 {
-						group = importGroup
-					} else {
+				if sharedOwner {
+					if sharedTop {
 						group = hoists[c.fnBody]
+						if group != nil {
+							group = group.root()
+						}
+					}
+
+					if sharedImport {
+						group = mergeInlineFixGroups(group, importGroup)
 					}
 				}
 
 				if group == nil {
-					group = &inlineFixGroup{rule: rule.name}
+					group = &inlineFixGroup{
+						rule:  rule.name,
+						order: len(groups),
+					}
 					groups = append(groups, group)
 				}
 
-				if len(c.hoistNames) > 0 {
-					hoists[c.fnBody] = group
-					if len(importEdits) > 0 {
+				if sharedOwner {
+					if sharedTop {
+						hoists[c.fnBody] = group
+					}
+
+					if sharedImport {
 						importGroup = group
 					}
 				}
@@ -150,6 +176,15 @@ func buildInlineCompilePlanForRules(pass *analysis.Pass, rules []inlineRule) (an
 		}
 	}
 
+	var independentGroups []*inlineFixGroup
+	for _, group := range groups {
+		if group.parent == nil {
+			independentGroups = append(independentGroups, group)
+		}
+	}
+
+	groups = independentGroups
+
 	hasEdits := false
 	for _, group := range groups {
 		hasEdits = hasEdits || len(group.edits) > 0
@@ -158,7 +193,9 @@ func buildInlineCompilePlanForRules(pass *analysis.Pass, rules []inlineRule) (an
 	if !hasEdits {
 		for rule, diagnostics := range plan.diagnostics {
 			for i := range diagnostics {
-				diagnostics[i].Message += "; manual fix required (original automatic edits unavailable)"
+				if !strings.Contains(diagnostics[i].Message, "; manual fix required") {
+					diagnostics[i].Message += "; manual fix required (original automatic edits unavailable)"
+				}
 			}
 
 			plan.diagnostics[rule] = diagnostics
@@ -218,8 +255,8 @@ func buildInlineCompilePlanForRules(pass *analysis.Pass, rules []inlineRule) (an
 				d.SuggestedFixes = nil
 			}
 
-			if len(d.SuggestedFixes) == 0 {
-				d.Message += "; manual fix required (original automatic edits could not be proven compiler-safe)"
+			if len(d.SuggestedFixes) == 0 && !strings.Contains(d.Message, "; manual fix required") {
+				d.Message += "; manual fix required (automatic edit unavailable or unsafe)"
 			}
 		}
 	}
@@ -342,6 +379,37 @@ func encodeInlineImportOwner(pass *analysis.Pass, file *ast.File, edits []analys
 
 	text = append(text, source[cursor:tokenFile.Offset(end)]...)
 	return []analysis.TextEdit{{Pos: start, End: end, NewText: text}}, nil
+}
+
+func mergeInlineFixGroups(first, second *inlineFixGroup) *inlineFixGroup {
+	if first == nil {
+		if second == nil {
+			return nil
+		}
+
+		return second.root()
+	}
+
+	first = first.root()
+	if second == nil {
+		return first
+	}
+
+	second = second.root()
+	if first == second {
+		return first
+	}
+
+	if first.order > second.order {
+		first, second = second, first
+	}
+
+	first.indices = append(first.indices, second.indices...)
+	first.edits = append(first.edits, second.edits...)
+	first.conflict = first.conflict || second.conflict
+	second.parent = first
+
+	return first
 }
 
 func inlinePlansCompile(checker *inlinePackageChecker, groups []*inlineFixGroup) bool {

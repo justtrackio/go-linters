@@ -6,10 +6,11 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"maps"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/golangci/plugin-module-register/register"
 	"golang.org/x/tools/go/analysis"
@@ -46,17 +47,32 @@ func (p *IfErrInline) GetLoadMode() string {
 const errorVariableName = "err"
 
 type candidate struct {
-	checkName  string
-	assign     *ast.AssignStmt
-	ifStmt     *ast.IfStmt
-	hoistNames []string
-	fnBody     *ast.BlockStmt
-	renames    map[string]string // original LHS name → fresh name (when hoisting would shadow)
+	checkName          string
+	assign             *ast.AssignStmt
+	ifStmt             *ast.IfStmt
+	hoistNames         []string
+	block              *ast.BlockStmt
+	previous           ast.Stmt
+	followingCompanion bool
+	fnBody             *ast.BlockStmt
 }
 
 type declEdit struct {
 	pos, end token.Pos
 	text     string
+}
+
+type inlineDeclEdits struct {
+	top        declEdit
+	candidates map[*ast.AssignStmt]candidateDeclEdit
+}
+
+type candidateDeclEdit struct {
+	local        declEdit
+	top          bool
+	imports      bool
+	blocked      bool
+	manualReason string
 }
 
 // runInlineCheck shares scope preservation and suggested fixes between the
@@ -82,6 +98,10 @@ func collectInlineCandidates(pass *analysis.Pass, file *ast.File, checkedVariabl
 
 		for i := 0; i < len(block.List)-1; i++ {
 			if c, ok := matchPattern(pass, file, block, i, checkedVariable); ok {
+				if len(c.hoistNames) > 0 {
+					c.followingCompanion = adjacentInlineCompanion(pass, file, block, i)
+				}
+
 				candidates = append(candidates, c)
 			}
 		}
@@ -92,15 +112,31 @@ func collectInlineCandidates(pass *analysis.Pass, file *ast.File, checkedVariabl
 	return candidates
 }
 
-func computeInlineDeclarations(pass *analysis.Pass, file *ast.File, imports map[string]string, usedImportNames map[string]bool, candidates []candidate) map[*ast.BlockStmt]declEdit {
+func adjacentInlineCompanion(pass *analysis.Pass, file *ast.File, block *ast.BlockStmt, i int) bool {
+	if i+3 >= len(block.List) {
+		return false
+	}
+
+	next, ok := matchPattern(pass, file, block, i+2, checkedError)
+	if ok && len(next.hoistNames) > 0 {
+		return true
+	}
+
+	next, ok = matchPattern(pass, file, block, i+2, checkedOk)
+	return ok && len(next.hoistNames) > 0
+}
+
+func computeInlineDeclarations(pass *analysis.Pass, file *ast.File, imports map[string]string, usedImportNames map[string]bool, candidates []candidate) map[*ast.BlockStmt]inlineDeclEdits {
+	originalImports := maps.Clone(imports)
 	hoistByFn := map[*ast.BlockStmt][]int{}
+
 	for idx, c := range candidates {
 		if len(c.hoistNames) > 0 && c.fnBody != nil {
 			hoistByFn[c.fnBody] = append(hoistByFn[c.fnBody], idx)
 		}
 	}
 
-	declEditByFn := map[*ast.BlockStmt]declEdit{}
+	declEditByFn := map[*ast.BlockStmt]inlineDeclEdits{}
 	for _, c := range candidates {
 		fnBody := c.fnBody
 		if _, done := declEditByFn[fnBody]; fnBody == nil || done {
@@ -108,15 +144,20 @@ func computeInlineDeclarations(pass *analysis.Pass, file *ast.File, imports map[
 		}
 
 		idxs := hoistByFn[fnBody]
-		if edit, ok := computeDeclEdit(pass, file, imports, usedImportNames, candidates, idxs); ok {
+		functionImports := maps.Clone(imports)
+		functionUsedImportNames := maps.Clone(usedImportNames)
+
+		if edit, ok := computeDeclEdit(pass, file, functionImports, originalImports, functionUsedImportNames, candidates, idxs); ok {
 			declEditByFn[fnBody] = edit
+			maps.Copy(imports, functionImports)
+			maps.Copy(usedImportNames, functionUsedImportNames)
 		}
 	}
 
 	return declEditByFn
 }
 
-func reportInlineCandidates(pass *analysis.Pass, analyzerName string, candidates []candidate, declarations map[*ast.BlockStmt]declEdit, importEdits []analysis.TextEdit) {
+func reportInlineCandidates(pass *analysis.Pass, analyzerName string, candidates []candidate, declarations map[*ast.BlockStmt]inlineDeclEdits, importEdits []analysis.TextEdit) {
 	varBlockEmitted := map[*ast.BlockStmt]bool{}
 	for _, c := range candidates {
 		diag := analysis.Diagnostic{
@@ -125,12 +166,14 @@ func reportInlineCandidates(pass *analysis.Pass, analyzerName string, candidates
 		}
 
 		if fix, ok := inlineCandidateFix(pass, c, declarations, varBlockEmitted); ok {
-			if len(c.hoistNames) > 0 {
+			if len(c.hoistNames) > 0 && declarations[c.fnBody].candidates[c.assign].imports {
 				fix.TextEdits = append(fix.TextEdits, importEdits...)
 				importEdits = nil
 			}
 
 			diag.SuggestedFixes = []analysis.SuggestedFix{fix}
+		} else if reason := declarations[c.fnBody].candidates[c.assign].manualReason; reason != "" {
+			diag.Message += "; manual fix required (" + reason + ")"
 		}
 
 		pass.Report(diag)
@@ -142,22 +185,13 @@ func inlineCandidateMessage(c candidate) string {
 		return "if " + c.checkName + " can be inlined into the assignment"
 	}
 
-	hoistDisplay := make([]string, len(c.hoistNames))
-	for i, name := range c.hoistNames {
-		if r, ok := c.renames[name]; ok {
-			hoistDisplay[i] = name + " (renamed to " + r + " to avoid shadowing)"
-		} else {
-			hoistDisplay[i] = name
-		}
-	}
-
-	return "if " + c.checkName + " can be inlined by hoisting " + strings.Join(hoistDisplay, ", ") +
-		" to var declarations at the top of the function and changing := to ="
+	return "if " + c.checkName + " can be inlined while keeping " + strings.Join(c.hoistNames, ", ") +
+		" available after the if by changing := to ="
 }
 
-func inlineCandidateFix(pass *analysis.Pass, c candidate, declarations map[*ast.BlockStmt]declEdit, emitted map[*ast.BlockStmt]bool) (analysis.SuggestedFix, bool) {
+func inlineCandidateFix(pass *analysis.Pass, c candidate, declarations map[*ast.BlockStmt]inlineDeclEdits, emitted map[*ast.BlockStmt]bool) (analysis.SuggestedFix, bool) {
 	var ok bool
-	var edit declEdit
+	var edit inlineDeclEdits
 
 	if len(c.hoistNames) == 0 {
 		return buildInlineFix(pass, c.assign, c.ifStmt)
@@ -167,9 +201,14 @@ func inlineCandidateFix(pass *analysis.Pass, c candidate, declarations map[*ast.
 		return analysis.SuggestedFix{}, false
 	}
 
-	includeVarBlock := edit.text != "" && !emitted[c.fnBody]
+	candidateEdit := edit.candidates[c.assign]
+	if candidateEdit.blocked {
+		return analysis.SuggestedFix{}, false
+	}
 
-	fix, ok := buildHoistFix(pass, c, edit, includeVarBlock)
+	includeVarBlock := candidateEdit.top && !emitted[c.fnBody]
+
+	fix, ok := buildScopedInlineFix(pass, c, edit, includeVarBlock)
 	if ok && includeVarBlock {
 		emitted[c.fnBody] = true
 	}
@@ -230,13 +269,24 @@ func matchPattern(pass *analysis.Pass, file *ast.File, block *ast.BlockStmt, i i
 		return zero, false
 	}
 
-	c := candidate{checkName: checkName, assign: assign, ifStmt: ifStmt, hoistNames: hoist}
+	c := candidate{
+		checkName:  checkName,
+		assign:     assign,
+		ifStmt:     ifStmt,
+		hoistNames: hoist,
+		block:      block,
+	}
+
+	if i > 0 {
+		c.previous = block.List[i-1]
+	}
+
 	if len(hoist) == 0 {
 		return c, true
 	}
 
 	c.fnBody = enclosingFuncBody(file, assign.Pos())
-	if c.fnBody == nil || !prepareHoistRenames(pass, &c) {
+	if c.fnBody == nil {
 		return zero, false
 	}
 
@@ -270,55 +320,145 @@ func assignmentCompanions(pass *analysis.Pass, assign *ast.AssignStmt, checked *
 	return companions, hasCheck
 }
 
-func prepareHoistRenames(pass *analysis.Pass, c *candidate) bool {
-	ownObjs := candidateOwnObjs(pass, c.assign)
-	used := collectUsedNames(c.fnBody)
+func computeDeclEdit(pass *analysis.Pass, file *ast.File, imports map[string]string, originalImports map[string]string, usedImportNames map[string]bool, candidates []candidate, idxs []int) (inlineDeclEdits, bool) {
+	var ok bool
+	var newCollected []hoistDeclaration
 
-	for _, name := range c.hoistNames {
-		if isPartialRedecl(pass, c.assign, name) {
-			// Companion reuses an outer-scope var (e.g. a parameter); the
-			// hoist path just converts := to = without introducing a new
-			// declaration, so no shadowing is possible.
+	if pass.TypesInfo == nil || len(idxs) == 0 {
+		return inlineDeclEdits{}, false
+	}
+
+	fnBody := candidates[idxs[0]].fnBody
+	if fnBody == nil {
+		return inlineDeclEdits{}, false
+	}
+
+	allNames, topStmts := collectVarContext(fnBody)
+	topPos := fnBody.Lbrace + 1
+	canPlaceTop := true
+
+	if len(topStmts) > 0 {
+		topPos, _, canPlaceTop = hoistInsertionPosition(pass, file, fnBody, topStmts)
+	}
+
+	seen := map[string]bool{}
+
+	for name := range allNames {
+		seen[name] = true
+	}
+
+	for name := range functionScopeNames(file, fnBody) {
+		seen[name] = true
+	}
+
+	result := inlineDeclEdits{candidates: map[*ast.AssignStmt]candidateDeclEdit{}}
+
+candidateLoop:
+	for _, idx := range idxs {
+		c := candidates[idx]
+		var local []hoistDeclaration
+		var candidateTop []hoistDeclaration
+		ownObjs := candidateOwnObjs(pass, c.assign)
+		candidateImports := maps.Clone(imports)
+		candidateUsedImportNames := maps.Clone(usedImportNames)
+		qualify := hoistPackageQualifier(pass, candidateImports, candidateUsedImportNames)
+		usesNewImport := false
+		qualPkgs := func(pkg *types.Package) string {
+			alias := qualify(pkg)
+			if pkg != nil && pkg != pass.Pkg {
+				originalAlias, existed := originalImports[pkg.Path()]
+				if !existed || originalAlias != candidateImports[pkg.Path()] {
+					usesNewImport = true
+				}
+			}
+
+			return alias
+		}
+
+		for _, expr := range c.assign.Lhs {
+			id, isIdent := expr.(*ast.Ident)
+			if !isIdent {
+				result.candidates[c.assign] = candidateDeclEdit{blocked: true}
+				continue candidateLoop
+			}
+
+			if id.Name == "_" || pass.TypesInfo.Defs[id] == nil {
+				continue
+			}
+
+			obj := pass.TypesInfo.Defs[id]
+
+			declType, accessible := accessibleHoistType(obj.Type(), pass.Pkg)
+			if !accessible {
+				result.candidates[c.assign] = candidateDeclEdit{blocked: true}
+				continue candidateLoop
+			}
+
+			declaration := hoistDeclaration{
+				name: id.Name,
+				typ:  types.TypeString(declType, qualPkgs),
+			}
+			localTypeShadowed := typeReferencesShadowed(pass, file, c.assign.Pos(), declaration.typ, declType)
+
+			isCheckName := id.Name == c.checkName ||
+				id.Name == "err" && types.Implements(obj.Type(), types.Universe.Lookup("error").Type().Underlying().(*types.Interface)) ||
+				id.Name == "ok" && types.AssignableTo(obj.Type(), types.Typ[types.Bool])
+			if (isCheckName || localTypeShadowed) && canPlaceTop && c.block == fnBody && !seen[declaration.name] &&
+				!typeReferencesShadowed(pass, file, topPos, declaration.typ, declType) &&
+				!hoistWouldShadow(pass, fnBody, id.Name, ownObjs) {
+				candidateTop = append(candidateTop, declaration)
+			} else {
+				if localTypeShadowed {
+					result.candidates[c.assign] = candidateDeclEdit{blocked: true}
+					continue candidateLoop
+				}
+
+				if reason := localDeclarationShadowReason(pass, c.assign, id); reason != "" {
+					result.candidates[c.assign] = candidateDeclEdit{
+						blocked:      true,
+						manualReason: reason,
+					}
+					continue candidateLoop
+				}
+
+				local = append(local, declaration)
+			}
+		}
+
+		localEdit, rendered := renderLocalDeclarations(pass, c.previous, c.assign, local)
+		if !rendered {
+			result.candidates[c.assign] = candidateDeclEdit{blocked: true}
 			continue
 		}
 
-		if !hoistWouldShadow(pass, c.fnBody, name, ownObjs) {
-			continue
+		result.candidates[c.assign] = candidateDeclEdit{
+			local:   localEdit,
+			top:     len(candidateTop) > 0,
+			imports: usesNewImport,
 		}
 
-		obj := lhsObj(pass, c.assign, name)
-
-		newName := pickFreshName(name, obj, used)
-		if newName == "" {
-			return false
+		for _, declaration := range candidateTop {
+			seen[declaration.name] = true
+			newCollected = append(newCollected, declaration)
 		}
 
-		if c.renames == nil {
-			c.renames = map[string]string{}
-		}
-
-		c.renames[name] = newName
-		used[newName] = true
+		maps.Copy(imports, candidateImports)
+		maps.Copy(usedImportNames, candidateUsedImportNames)
 	}
 
-	return true
-}
-
-func isPartialRedecl(pass *analysis.Pass, assign *ast.AssignStmt, name string) bool {
-	if pass.TypesInfo == nil {
-		return false
+	if len(newCollected) == 0 {
+		return result, true
 	}
 
-	for _, e := range assign.Lhs {
-		id, ok := e.(*ast.Ident)
-		if !ok || id.Name != name {
-			continue
-		}
+	sort.SliceStable(newCollected, func(i, j int) bool {
+		return varPriority(newCollected[i].name) < varPriority(newCollected[j].name)
+	})
 
-		return pass.TypesInfo.Defs[id] == nil
+	if result.top, ok = renderHoistDeclarations(pass, file, fnBody, topStmts, newCollected); !ok {
+		return inlineDeclEdits{}, false
 	}
 
-	return false
+	return result, true
 }
 
 func candidateOwnObjs(pass *analysis.Pass, assign *ast.AssignStmt) map[types.Object]bool {
@@ -341,89 +481,6 @@ func candidateOwnObjs(pass *analysis.Pass, assign *ast.AssignStmt) map[types.Obj
 	}
 
 	return objs
-}
-
-func lhsObj(pass *analysis.Pass, assign *ast.AssignStmt, name string) types.Object {
-	if pass.TypesInfo == nil {
-		return nil
-	}
-
-	for _, e := range assign.Lhs {
-		id, ok := e.(*ast.Ident)
-		if !ok || id.Name != name {
-			continue
-		}
-
-		if obj := pass.TypesInfo.Defs[id]; obj != nil {
-			return obj
-		}
-	}
-
-	return nil
-}
-
-func collectUsedNames(fnBody *ast.BlockStmt) map[string]bool {
-	names := map[string]bool{}
-	ast.Inspect(fnBody, func(n ast.Node) bool {
-		if id, ok := n.(*ast.Ident); ok {
-			names[id.Name] = true
-		}
-
-		return true
-	})
-
-	return names
-}
-
-// pickFreshName returns a name that doesn't collide with anything already
-// referenced in the function body. It tries a type-derived name first
-// (e.g. *tdm.TdmService → tdmService) and falls back to numeric suffixes.
-func pickFreshName(original string, obj types.Object, used map[string]bool) string {
-	tryName := func(n string) bool {
-		if n == "" || n == original || used[n] {
-			return false
-		}
-
-		return types.Universe.Lookup(n) == nil
-	}
-
-	if obj != nil {
-		if base := baseTypeName(obj.Type()); tryName(base) {
-			return base
-		}
-	}
-
-	for i := 2; i < 1000; i++ {
-		n := original + strconv.Itoa(i)
-		if tryName(n) {
-			return n
-		}
-	}
-
-	return ""
-}
-
-func baseTypeName(t types.Type) string {
-	for i := 0; i < 16 && t != nil; i++ {
-		switch x := t.(type) {
-		case *types.Pointer:
-			t = x.Elem()
-		case *types.Named:
-			n := x.Obj().Name()
-			if n == "" {
-				return ""
-			}
-
-			r := []rune(n)
-			r[0] = unicode.ToLower(r[0])
-
-			return string(r)
-		default:
-			return ""
-		}
-	}
-
-	return ""
 }
 
 // hoistWouldShadow reports whether introducing `var name ...` at the top of
@@ -482,46 +539,233 @@ func hoistWouldShadow(pass *analysis.Pass, fnBody *ast.BlockStmt, name string, o
 	return shadow
 }
 
-func computeDeclEdit(pass *analysis.Pass, file *ast.File, imports map[string]string, usedImportNames map[string]bool, candidates []candidate, idxs []int) (declEdit, bool) {
-	var ok bool
-	var newCollected []hoistDeclaration
+// A declaration before the if becomes visible to the assignment right-hand side. A short
+// declaration would not expose its new bindings until after the right-hand side runs.
+func localDeclarationShadowReason(pass *analysis.Pass, assign *ast.AssignStmt, declared *ast.Ident) string {
+	declaredObj := pass.TypesInfo.Defs[declared]
+	for _, expr := range assign.Rhs {
+		var shadowedObj types.Object
+		ast.PreorderStack(expr, nil, func(node ast.Node, stack []ast.Node) bool {
+			if shadowedObj != nil {
+				return false
+			}
 
-	if pass.TypesInfo == nil || len(idxs) == 0 {
-		return declEdit{}, false
+			used, ok := node.(*ast.Ident)
+			if !ok || used.Name != declared.Name {
+				return true
+			}
+
+			if len(stack) > 0 {
+				if selector, ok := stack[len(stack)-1].(*ast.SelectorExpr); ok && selector.Sel == used {
+					return true
+				}
+			}
+
+			if obj := pass.TypesInfo.Uses[used]; obj != nil && obj != declaredObj {
+				if field, ok := obj.(*types.Var); ok && field.IsField() {
+					return true
+				}
+
+				if obj.Pos() >= assign.Pos() && obj.Pos() < assign.End() {
+					return true
+				}
+
+				shadowedObj = obj
+				return false
+			}
+
+			return true
+		})
+
+		if shadowedObj != nil {
+			if _, ok := shadowedObj.(*types.PkgName); ok {
+				return "rename " + declared.Name + " so the right-hand side can still refer to the " + declared.Name + " package"
+			}
+
+			return "rename " + declared.Name + " so the right-hand side keeps using its outer binding"
+		}
 	}
 
-	fnBody := candidates[idxs[0]].fnBody
-	if fnBody == nil {
-		return declEdit{}, false
+	return ""
+}
+
+// A generated type must resolve to the same kinds of names at its insertion
+// point. An intervening local variable can hide a package or a named type.
+func typeReferencesShadowed(pass *analysis.Pass, file *ast.File, pos token.Pos, typeText string, expected types.Type) bool {
+	var err error
+
+	if pass.TypesInfo == nil {
+		return false
 	}
 
-	allNames, topStmts := collectVarContext(fnBody)
-
-	seen := map[string]bool{}
-
-	for name := range allNames {
-		seen[name] = true
+	fileScope := pass.TypesInfo.Scopes[file]
+	if fileScope == nil {
+		return false
 	}
 
-	for name := range functionScopeNames(file, fnBody) {
-		seen[name] = true
+	var expr ast.Expr
+	if expr, err = parser.ParseExpr(typeText); err != nil {
+		return false
 	}
 
-	qualPkgs := hoistPackageQualifier(pass, imports, usedImportNames)
-
-	if newCollected, ok = collectNewHoistDeclarations(pass, candidates, idxs, seen, qualPkgs); !ok {
-		return declEdit{}, false
+	scope := fileScope.Innermost(pos)
+	if scope == nil {
+		scope = fileScope
 	}
 
-	if len(newCollected) == 0 {
-		return declEdit{}, true
-	}
+	expectedNames := unqualifiedTypeNames(expected, pass.Pkg, file)
 
-	sort.SliceStable(newCollected, func(i, j int) bool {
-		return varPriority(newCollected[i].name) < varPriority(newCollected[j].name)
+	shadowed := false
+	ast.PreorderStack(expr, nil, func(node ast.Node, stack []ast.Node) bool {
+		var ok bool
+
+		if shadowed {
+			return false
+		}
+
+		var id *ast.Ident
+		if id, ok = node.(*ast.Ident); !ok {
+			return true
+		}
+
+		packageName := false
+		if len(stack) > 0 {
+			switch parent := stack[len(stack)-1].(type) {
+			case *ast.SelectorExpr:
+				if parent.Sel == id {
+					return true
+				}
+
+				packageName = parent.X == id
+			case *ast.Field:
+				if slices.Contains(parent.Names, id) {
+					return true
+				}
+			}
+		}
+
+		_, obj := scope.LookupParent(id.Name, pos)
+		if obj == nil {
+			return true
+		}
+
+		if packageName {
+			if _, ok := obj.(*types.PkgName); ok {
+				return true
+			}
+		} else {
+			if expectedObj := expectedNames[id.Name]; expectedObj != nil && obj == expectedObj {
+				return true
+			}
+
+			if expectedNames[id.Name] == nil {
+				if _, ok := obj.(*types.TypeName); ok {
+					return true
+				}
+			}
+		}
+
+		shadowed = true
+		return false
 	})
 
-	return renderHoistDeclarations(pass, file, fnBody, topStmts, newCollected)
+	if shadowed {
+		return true
+	}
+
+	// Eval may fail for an import that the fix has not inserted yet. The
+	// identifier checks above still verify every original named type.
+	resolved, err := types.Eval(pass.Fset, pass.Pkg, pos, typeText)
+	return err == nil && resolved.IsType() && !types.Identical(resolved.Type, expected)
+}
+
+func unqualifiedTypeNames(typ types.Type, current *types.Package, file *ast.File) map[string]types.Object {
+	names := map[string]types.Object{}
+	seen := map[types.Type]bool{}
+	dotImports := map[string]bool{}
+
+	for _, spec := range file.Imports {
+		if spec.Name == nil || spec.Name.Name != "." {
+			continue
+		}
+
+		path, err := strconv.Unquote(spec.Path.Value)
+		if err == nil {
+			dotImports[path] = true
+		}
+	}
+
+	record := func(obj *types.TypeName) {
+		if obj.Pkg() == current || obj.Pkg() != nil && dotImports[obj.Pkg().Path()] || types.Universe.Lookup(obj.Name()) == obj {
+			names[obj.Name()] = obj
+		}
+	}
+
+	var visit func(types.Type)
+	visit = func(typ types.Type) {
+		if typ == nil || seen[typ] {
+			return
+		}
+
+		seen[typ] = true
+		switch typ := typ.(type) {
+		case *types.Named:
+			record(typ.Obj())
+			for arg := range typ.TypeArgs().Types() {
+				visit(arg)
+			}
+		case *types.Alias:
+			record(typ.Obj())
+			if args := typ.TypeArgs(); args != nil {
+				for arg := range args.Types() {
+					visit(arg)
+				}
+			}
+		case *types.TypeParam:
+			names[typ.Obj().Name()] = typ.Obj()
+		case *types.Basic:
+			if obj, ok := types.Universe.Lookup(typ.Name()).(*types.TypeName); ok {
+				record(obj)
+			}
+		case *types.Pointer:
+			visit(typ.Elem())
+		case *types.Slice:
+			visit(typ.Elem())
+		case *types.Array:
+			visit(typ.Elem())
+		case *types.Map:
+			visit(typ.Key())
+			visit(typ.Elem())
+		case *types.Chan:
+			visit(typ.Elem())
+		case *types.Signature:
+			visit(typ.Params())
+			visit(typ.Results())
+		case *types.Tuple:
+			for v := range typ.Variables() {
+				visit(v.Type())
+			}
+		case *types.Struct:
+			for field := range typ.Fields() {
+				visit(field.Type())
+			}
+		case *types.Interface:
+			for method := range typ.Methods() {
+				visit(method.Type())
+			}
+
+			for embedded := range typ.EmbeddedTypes() {
+				visit(embedded)
+			}
+		case *types.Union:
+			for term := range typ.Terms() {
+				visit(term.Type())
+			}
+		}
+	}
+	visit(typ)
+
+	return names
 }
 
 type hoistDeclaration struct {
@@ -562,53 +806,90 @@ func hoistPackageQualifier(pass *analysis.Pass, imports map[string]string, usedI
 	}
 }
 
-func collectNewHoistDeclarations(pass *analysis.Pass, candidates []candidate, idxs []int, seen map[string]bool, qualifier types.Qualifier) ([]hoistDeclaration, bool) {
-	var ok bool
-	var id *ast.Ident
-	var declType types.Type
-	var collected []hoistDeclaration
+func renderLocalDeclarations(pass *analysis.Pass, previous ast.Stmt, assign *ast.AssignStmt, declarations []hoistDeclaration) (declEdit, bool) {
+	if len(declarations) == 0 {
+		return declEdit{pos: assign.Pos()}, true
+	}
 
-	for _, idx := range idxs {
-		c := candidates[idx]
-		for _, e := range c.assign.Lhs {
-			if id, ok = e.(*ast.Ident); !ok {
-				return nil, false
+	if pass.ReadFile == nil {
+		return declEdit{}, false
+	}
+
+	file := pass.Fset.File(assign.Pos())
+	if file == nil {
+		return declEdit{}, false
+	}
+
+	var source []byte
+	var err error
+
+	if source, err = pass.ReadFile(file.Name()); err != nil {
+		return declEdit{}, false
+	}
+
+	line := file.Line(assign.Pos())
+	lineStart := file.LineStart(line)
+	start := file.Offset(lineStart)
+	end := file.Offset(assign.Pos())
+
+	if start < 0 || end > len(source) || start > end {
+		return declEdit{}, false
+	}
+
+	indent := source[start:end]
+	inline := len(bytes.Trim(indent, " \t")) != 0
+
+	var b strings.Builder
+	pos := assign.Pos()
+
+	if !inline {
+		pos = lineStart
+		for priorLine := line - 1; priorLine > 0; priorLine-- {
+			priorStart := file.Offset(file.LineStart(priorLine))
+
+			priorEnd := file.Offset(file.LineStart(priorLine + 1))
+			if priorStart < 0 || priorEnd > len(source) || priorStart > priorEnd {
+				return declEdit{}, false
 			}
 
-			if id.Name == "_" {
-				continue
+			if len(bytes.TrimSpace(source[priorStart:priorEnd])) != 0 {
+				break
 			}
 
-			name := hoistRenamedName(c, id.Name)
+			pos = file.LineStart(priorLine)
+		}
 
-			if seen[name] {
-				continue
+		if pos != lineStart || (previous != nil && file.Line(previous.End()) == line-1) {
+			b.WriteByte('\n')
+		}
+
+		b.Write(indent)
+	}
+
+	for i, declaration := range declarations {
+		b.WriteString("var ")
+		b.WriteString(declaration.name)
+		b.WriteByte(' ')
+		b.WriteString(declaration.typ)
+
+		if inline {
+			b.WriteString("; ")
+		} else {
+			b.WriteByte('\n')
+			if i < len(declarations)-1 {
+				b.Write(indent)
 			}
-
-			obj := pass.TypesInfo.Defs[id]
-			if obj == nil {
-				continue
-			}
-
-			if declType, ok = accessibleHoistType(obj.Type(), pass.Pkg); !ok {
-				return nil, false
-			}
-
-			typeStr := types.TypeString(declType, qualifier)
-			seen[name] = true
-			collected = append(collected, hoistDeclaration{name: name, typ: typeStr})
 		}
 	}
 
-	return collected, true
-}
-
-func hoistRenamedName(c candidate, name string) string {
-	if renamed, ok := c.renames[name]; ok {
-		return renamed
+	if !inline {
+		b.Write(indent)
 	}
 
-	return name
+	return declEdit{
+		pos:  pos,
+		text: b.String(),
+	}, true
 }
 
 func renderHoistDeclarations(pass *analysis.Pass, file *ast.File, fnBody *ast.BlockStmt, topStmts []ast.Stmt, declarations []hoistDeclaration) (declEdit, bool) {
@@ -764,8 +1045,8 @@ func accessibleHoistType(typ types.Type, current *types.Package) (types.Type, bo
 	methods := types.NewMethodSet(typ)
 	publicMethods := 0
 
-	for i := 0; i < methods.Len(); i++ {
-		if methods.At(i).Obj().Exported() {
+	for method := range methods.Methods() {
+		if method.Obj().Exported() {
 			publicMethods++
 		}
 	}
@@ -902,11 +1183,9 @@ func buildInlineFix(pass *analysis.Pass, assign *ast.AssignStmt, ifStmt *ast.IfS
 	}, true
 }
 
-func buildHoistFix(pass *analysis.Pass, c candidate, edit declEdit, includeVarBlock bool) (analysis.SuggestedFix, bool) {
-	var ok bool
+func buildScopedInlineFix(pass *analysis.Pass, c candidate, edit inlineDeclEdits, includeVarBlock bool) (analysis.SuggestedFix, bool) {
 	var err error
 	var src []byte
-	var lhsText []byte
 
 	if pass.ReadFile == nil {
 		return analysis.SuggestedFix{}, false
@@ -922,14 +1201,13 @@ func buildHoistFix(pass *analysis.Pass, c candidate, edit declEdit, includeVarBl
 	tokOff := pass.Fset.Position(c.assign.TokPos).Offset
 
 	endOff := pass.Fset.Position(c.assign.End()).Offset
-	if startOff < 0 || endOff > len(src) || tokOff+2 > endOff || tokOff < startOff {
+
+	ifOff := pass.Fset.Position(c.ifStmt.Pos()).Offset
+	if startOff < 0 || ifOff > len(src) || endOff > ifOff || tokOff+2 > endOff || tokOff < startOff {
 		return analysis.SuggestedFix{}, false
 	}
 
-	if lhsText, ok = hoistAssignmentLHS(c, src[startOff:tokOff]); !ok {
-		return analysis.SuggestedFix{}, false
-	}
-
+	lhsText := src[startOff:tokOff]
 	rhsText := src[tokOff+2 : endOff]
 
 	insert := make([]byte, 0, len(lhsText)+1+len(rhsText)+2)
@@ -939,98 +1217,47 @@ func buildHoistFix(pass *analysis.Pass, c candidate, edit declEdit, includeVarBl
 	insert = append(insert, []byte("; ")...)
 
 	edits := make([]analysis.TextEdit, 0, 8)
-	if includeVarBlock && edit.text != "" {
+	if includeVarBlock && edit.top.text != "" {
 		edits = append(edits, analysis.TextEdit{
-			Pos:     edit.pos,
-			End:     edit.end,
-			NewText: []byte(edit.text),
+			Pos:     edit.top.pos,
+			End:     edit.top.end,
+			NewText: []byte(edit.top.text),
 		})
 	}
 
+	localEdit := edit.candidates[c.assign].local
+	localText := []byte(localEdit.text)
+
+	between := bytes.TrimLeft(src[endOff:ifOff], " \t\r\n")
+	if len(bytes.TrimSpace(between)) > 0 {
+		localText = append(localText, between...)
+	}
+
 	edits = append(edits,
-		analysis.TextEdit{Pos: c.assign.Pos(), End: c.ifStmt.Pos()},
-		analysis.TextEdit{Pos: c.ifStmt.Cond.Pos(), End: c.ifStmt.Cond.Pos(), NewText: insert},
-		analysis.TextEdit{Pos: c.ifStmt.End(), End: c.ifStmt.End(), NewText: []byte("\n")},
+		analysis.TextEdit{
+			Pos:     localEdit.pos,
+			End:     c.ifStmt.Pos(),
+			NewText: localText,
+		},
+		analysis.TextEdit{
+			Pos:     c.ifStmt.Cond.Pos(),
+			End:     c.ifStmt.Cond.Pos(),
+			NewText: insert,
+		},
 	)
 
-	edits = append(edits, hoistRenameEdits(pass, c)...)
+	if !c.followingCompanion {
+		edits = append(edits, analysis.TextEdit{
+			Pos:     c.ifStmt.End(),
+			End:     c.ifStmt.End(),
+			NewText: []byte("\n"),
+		})
+	}
 
 	return analysis.SuggestedFix{
-		Message:   "hoist to var declarations and inline assignment",
+		Message:   "declare variables and inline assignment",
 		TextEdits: edits,
 	}, true
-}
-
-func hoistAssignmentLHS(c candidate, original []byte) ([]byte, bool) {
-	var ok bool
-	var id *ast.Ident
-
-	if len(c.renames) == 0 {
-		return original, true
-	}
-
-	parts := make([]string, 0, len(c.assign.Lhs))
-	for _, e := range c.assign.Lhs {
-		if id, ok = e.(*ast.Ident); !ok {
-			return nil, false
-		}
-
-		n := id.Name
-		if r, ok := c.renames[n]; ok {
-			n = r
-		}
-
-		parts = append(parts, n)
-	}
-
-	return []byte(strings.Join(parts, ", ") + " "), true
-}
-
-func hoistRenameEdits(pass *analysis.Pass, c candidate) []analysis.TextEdit {
-	if len(c.renames) == 0 || pass.TypesInfo == nil {
-		return nil
-	}
-
-	var edits []analysis.TextEdit
-	renameByObj := map[types.Object]string{}
-
-	for orig, newName := range c.renames {
-		if obj := lhsObj(pass, c.assign, orig); obj != nil {
-			renameByObj[obj] = newName
-		}
-	}
-
-	assignStart := c.assign.Pos()
-	assignEnd := c.assign.End()
-	ast.Inspect(c.fnBody, func(n ast.Node) bool {
-		var ok bool
-		var id *ast.Ident
-
-		if id, ok = n.(*ast.Ident); !ok {
-			return true
-		}
-
-		if id.Pos() >= assignStart && id.End() <= assignEnd {
-			return true
-		}
-
-		obj := pass.TypesInfo.Uses[id]
-		if obj == nil {
-			return true
-		}
-
-		if newName, ok := renameByObj[obj]; ok {
-			edits = append(edits, analysis.TextEdit{
-				Pos:     id.Pos(),
-				End:     id.End(),
-				NewText: []byte(newName),
-			})
-		}
-
-		return true
-	})
-
-	return edits
 }
 
 func checkedError(pass *analysis.Pass, expr ast.Expr) *ast.Ident {

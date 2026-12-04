@@ -8,8 +8,9 @@ func check() bool               { return true }
 
 func EventUsedAfter() string {
 	var ok bool
-	var event string
 
+	var event string
+	// want "if ok can be inlined while keeping event available after the if by changing := to ="
 	if event, ok = normalize(); !ok {
 		return "not configured"
 	}
@@ -55,8 +56,9 @@ func AssignmentUsedAfter() bool {
 
 func BothUsedAfter() (string, bool) {
 	var ok bool
-	var event string
 
+	var event string
+	// want "if ok can be inlined while keeping event available after the if by changing := to ="
 	if event, ok = normalize(); !ok {
 		return "", ok
 	}
@@ -66,7 +68,9 @@ func BothUsedAfter() (string, bool) {
 
 func ExistingVar() string {
 	var ok bool
+
 	var event string
+	// want "if ok can be inlined while keeping event available after the if by changing := to ="
 	if event, ok = normalize(); !ok {
 		return ""
 	}
@@ -77,6 +81,7 @@ func ExistingVar() string {
 func Parameter(event string) string {
 	var ok bool
 
+	// want "if ok can be inlined while keeping event available after the if by changing := to ="
 	if event, ok = normalize(); !ok {
 		return ""
 	}
@@ -86,13 +91,15 @@ func Parameter(event string) string {
 
 func Consecutive() {
 	var ok bool
-	var first string
-	var second string
 
+	var first string
+	// want "if ok can be inlined while keeping first available after the if by changing := to ="
 	if first, ok = normalize(); !ok {
 		return
 	}
 
+	var second string
+	// want "if ok can be inlined while keeping second available after the if by changing := to ="
 	if second, ok = normalize(); !ok {
 		return
 	}
@@ -103,8 +110,9 @@ func Consecutive() {
 
 func MapLookup(events map[string]string) string {
 	var ok bool
-	var event string
 
+	var event string
+	// want "if ok can be inlined while keeping event available after the if by changing := to ="
 	if event, ok = events["event"]; !ok {
 		return ""
 	}
@@ -120,8 +128,9 @@ func TypeAssertion(value any) {
 
 func ChannelReceive(events <-chan string) string {
 	var ok bool
-	var event string
 
+	var event string
+	// want "if ok can be inlined while keeping event available after the if by changing := to ="
 	if event, ok = <-events; !ok {
 		return ""
 	}
@@ -136,10 +145,10 @@ func Parenthesized() {
 }
 
 func Nested() {
-	var ok bool
-	var event string
-
 	for i := 0; i < 2; i++ {
+		var event string
+		var ok bool
+		// want "if ok can be inlined while keeping event available after the if by changing := to ="
 		if event, ok = normalize(); !ok {
 			return
 		}
@@ -148,16 +157,32 @@ func Nested() {
 	}
 }
 
+func RhsUsesOuterOk() bool {
+	ok := true
+	{
+		event, ok := normalizeWith(ok) // want "if ok can be inlined while keeping event available after the if by changing := to =; manual fix required"
+		if !ok {
+			return false
+		}
+		use(event)
+	}
+	return ok
+}
+
+func normalizeWith(ok bool) (string, bool) { return "event", ok }
+
 func PackageShadow() *widget.Service {
 	var ok bool
-	var service *widget.Service
 
 	_ = widget.Service{}
-	if service, ok = widgetOK(); !ok {
+
+	var widget *widget.Service
+	// want "if ok can be inlined while keeping widget available after the if by changing := to ="
+	if widget, ok = widgetOK(); !ok {
 		return nil
 	}
 
-	return service
+	return widget
 }
 
 func widgetOK() (*widget.Service, bool) { return nil, true }
