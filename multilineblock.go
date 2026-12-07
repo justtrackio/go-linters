@@ -92,8 +92,10 @@ func checkMultilineStatements(pass *analysis.Pass, tokenFile *token.File, lines 
 		}
 
 		beforeBlock := isMultilineBlock(statement) && previousEnd > groupStart && start > previousEnd
-		if beforeBlock && !afterBlock && assignmentCheckedByIf(previous, statement) && tokenFile.Line(previous.Pos()) == groupStart {
-			// A multiline assignment and the if checking its result form one group.
+		if beforeBlock && !afterBlock &&
+			(assignmentCheckedByIf(previous, statement) && tokenFile.Line(previous.Pos()) == groupStart ||
+				declarationsCheckedByIf(statements, i, groupStart, tokenFile)) {
+			// Keep the values checked by the if with their assignment or declarations.
 			continue
 		}
 
@@ -174,6 +176,63 @@ func assignmentCheckedByIf(previous, statement ast.Stmt) bool {
 	}
 
 	return multilineBlockUsesNames(check.Cond, assigned)
+}
+
+func declarationsCheckedByIf(statements []ast.Stmt, index, groupStart int, tokenFile *token.File) bool {
+	var ok bool
+
+	var check *ast.IfStmt
+	if check, ok = statements[index].(*ast.IfStmt); !ok {
+		return false
+	}
+
+	assignment, ok := check.Init.(*ast.AssignStmt)
+	if !ok || assignment.Tok != token.ASSIGN {
+		return false
+	}
+
+	declared := make(map[string]bool)
+
+	for i := index - 1; i >= 0; i-- {
+		var declaration *ast.DeclStmt
+		var ok bool
+		if declaration, ok = statements[i].(*ast.DeclStmt); !ok {
+			return false
+		}
+
+		general, ok := declaration.Decl.(*ast.GenDecl)
+		if !ok || general.Tok != token.VAR {
+			return false
+		}
+
+		for _, spec := range general.Specs {
+			value, ok := spec.(*ast.ValueSpec)
+			if !ok || len(value.Values) != 0 {
+				return false
+			}
+
+			for _, name := range value.Names {
+				assigned := false
+				for _, lhs := range assignment.Lhs {
+					if id, ok := lhs.(*ast.Ident); ok && id.Name == name.Name {
+						assigned = true
+						declared[name.Name] = true
+						break
+					}
+				}
+
+				if !assigned {
+					return false
+				}
+			}
+		}
+
+		if tokenFile.Line(declaration.Pos()) == groupStart {
+			return multilineBlockUsesNames(check.Cond, declared)
+		}
+	}
+
+	return false
 }
 
 func multilineBlockUsesNames(node ast.Node, names map[string]bool) bool {

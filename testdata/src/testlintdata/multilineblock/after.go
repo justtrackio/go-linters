@@ -94,9 +94,10 @@ func cleanupWithInit() {
 }
 
 func cleanupWithAssignmentInit() error {
-	var f *os.File
 	var err error
-	if f, err = os.Open("file"); err != nil { // want "missing blank line before control block"
+
+	var f *os.File
+	if f, err = os.Open("file"); err != nil {
 		return err
 	}
 	defer f.Close()
