@@ -3,13 +3,13 @@ package cfgstruct
 import goso "github.com/justtrackio/gosoline/pkg/cfg"
 
 func AliasedAndParenthesized(config goso.Config) {
-	_, _ = (config).GetString("invoice_import.bucket")
-	_, _ = (config.GetString)("invoice_import.prefix") // want `UnmarshalKey\("invoice_import", &options\)`
+	_, _ = config.GetString("invoice_import.bucket")
+	_, _ = config.GetString("invoice_import.prefix") // want `UnmarshalKey\("invoice_import", &options\)`
 }
 
 func MethodExpressions(config goso.Config) {
 	_, _ = goso.Config.GetString(config, "server.host", "localhost")
-	_, _ = (goso.Config.GetInt)((config), "server.port", 8080) // want `UnmarshalKey\("server", &options\)`
+	_, _ = goso.Config.GetInt(config, "server.port", 8080) // want `UnmarshalKey\("server", &options\)`
 	_, _ = config.GetBool("server.enabled")
 }
 
@@ -35,7 +35,7 @@ func DistinctFieldOwners(first, second Service) {
 
 func SameField(service *Service) {
 	_, _ = service.Primary.GetString("server.host")
-	_, _ = ((*service).Primary).GetInt("server.port") // want `UnmarshalKey\("server", &options\)`
+	_, _ = (*service).Primary.GetInt("server.port") // want `UnmarshalKey\("server", &options\)`
 	_, _ = goso.Config.GetBool(service.Primary, "server.enabled")
 }
 
@@ -101,4 +101,26 @@ func PromotedConfig(config EmbeddedConfig) {
 func DistinctPromotedConfigs(first, second EmbeddedConfig) {
 	_, _ = first.GetString("server.host")
 	_, _ = second.GetString("server.port")
+}
+
+func InterfaceMethodExpression(config EmbeddedConfig) {
+	_, _ = goso.Config.GetString(config, "server.host")
+	_, _ = config.Other.GetInt("server.port")
+	_, _ = config.GetInt("server.port") // want `UnmarshalKey\("server", &options\)`
+	_, _ = config.Config.GetBool("server.enabled")
+}
+
+func ConfigAndKey(config goso.Config) (goso.Config, string) {
+	return config, "server.host"
+}
+
+func ConfigKeyAndDefault(config goso.Config) (goso.Config, string, string) {
+	return config, "server.host", "localhost"
+}
+
+func TupleMethodArguments(config goso.Config) {
+	_, _ = goso.Config.GetString(ConfigAndKey(config))
+	_, _ = goso.Config.GetString(ConfigKeyAndDefault(config))
+	_, _ = config.GetString("server.host")
+	_, _ = config.GetInt("server.port") // want `UnmarshalKey\("server", &options\)`
 }

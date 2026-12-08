@@ -175,6 +175,11 @@ func identifyCfgStructCall(pass *analysis.Pass, call *ast.CallExpr) (cfgStructRe
 		keyIndex = 1
 	}
 
+	// Tuple-valued arguments do not expose a constant key as a separate AST argument.
+	if len(call.Args) <= keyIndex {
+		return cfgStructReceiver{}, "", false
+	}
+
 	value := pass.TypesInfo.Types[call.Args[keyIndex]].Value
 	if value == nil || value.Kind() != constant.String {
 		return cfgStructReceiver{}, "", false
@@ -186,6 +191,12 @@ func identifyCfgStructCall(pass *analysis.Pass, call *ast.CallExpr) (cfgStructRe
 
 	// Promoted methods and explicit field paths identify the same config value.
 	indices := selection.Index()
+
+	if selection.Kind() == types.MethodExpr {
+		// Interface method expressions can implicitly promote the actual receiver's embedded config.
+		_, indices, _ = types.LookupFieldOrMethod(pass.TypesInfo.TypeOf(receiverExpr), true, selection.Obj().Pkg(), selection.Obj().Name())
+	}
+
 	for _, index := range indices[:len(indices)-1] {
 		receiver.fields += "." + strconv.Itoa(index)
 	}
