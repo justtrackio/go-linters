@@ -25,6 +25,7 @@ func (*JustTrackPlugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
 	var err error
 
 	constructors := []func(any) (register.LinterPlugin, error){
+		NewCfgStruct,
 		NewConstLocal,
 		NewNoAnonStruct,
 		NewFuncMethod,

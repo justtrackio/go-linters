@@ -78,6 +78,10 @@ func TestBundle(t *testing.T) {
 	require.True(t, slices.ContainsFunc(issues, func(issue bundleLintIssue) bool {
 		return strings.HasPrefix(issue.Text, "mockerytest: ") && strings.Contains(issue.Text, "typed EXPECT()")
 	}), "expected a bundled typed expectation diagnostic")
+	require.True(t, slices.ContainsFunc(issues, func(issue bundleLintIssue) bool {
+		return strings.HasPrefix(issue.Text, "cfgstruct: ") && strings.Contains(issue.Text, `UnmarshalKey("invoice_import"`) &&
+			strings.Contains(issue.Text, "config struct")
+	}), "expected a bundled config struct diagnostic for the invoice import options")
 
 	t.Run("generated mock layout", func(t *testing.T) {
 		config := filepath.Join(workspace, "generated.yml")
