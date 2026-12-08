@@ -192,7 +192,7 @@ func identifyCfgStructCall(pass *analysis.Pass, call *ast.CallExpr) (cfgStructRe
 	// Promoted methods and explicit field paths identify the same config value.
 	indices := selection.Index()
 
-	if selection.Kind() == types.MethodExpr {
+	if selection.Kind() == types.MethodExpr && types.IsInterface(selection.Recv()) {
 		// Interface method expressions can implicitly promote the actual receiver's embedded config.
 		_, indices, _ = types.LookupFieldOrMethod(pass.TypesInfo.TypeOf(receiverExpr), true, selection.Obj().Pkg(), selection.Obj().Name())
 	}

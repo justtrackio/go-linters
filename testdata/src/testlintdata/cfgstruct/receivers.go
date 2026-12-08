@@ -124,3 +124,10 @@ func TupleMethodArguments(config goso.Config) {
 	_, _ = config.GetString("server.host")
 	_, _ = config.GetInt("server.port") // want `UnmarshalKey\("server", &options\)`
 }
+
+type PointerToEmbedded *EmbeddedConfig
+
+func ConcreteMethodExpression(config PointerToEmbedded) {
+	_, _ = (*EmbeddedConfig).GetString(config, "server.host")
+	_, _ = (*EmbeddedConfig).GetInt(config, "server.port") // want `UnmarshalKey\("server", &options\)`
+}
