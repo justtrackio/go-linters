@@ -1,6 +1,6 @@
 # go-linters
 
-Custom golangci-lint bundle containing the `constlocal`, `declfilecheck`, `funcmethod`, `gosologger`, `intest`, `iferrinline`, `methodfilecheck`, `methodorder`, `mockerylayout`, `mockerytest`, `multilineblock`, `noanonstruct`, and `okinline` analyzers.
+Custom golangci-lint bundle containing the `cfgstruct`, `constlocal`, `declfilecheck`, `funcmethod`, `gosologger`, `intest`, `iferrinline`, `methodfilecheck`, `methodorder`, `mockerylayout`, `mockerytest`, `multilineblock`, `noanonstruct`, and `okinline` analyzers.
 
 ## Install with mise
 
@@ -78,6 +78,7 @@ Use an inline `httpserver.With` callback with `HandleWith`. The check does not t
 
 | Rule | Autofix support |
 | --- | --- |
+| `cfgstruct` | No |
 | `constlocal` | No |
 | `declfilecheck` | No |
 | `funcmethod` | No |
@@ -98,6 +99,35 @@ Apply supported fixes by running the custom binary with `--fix`:
 cd /path/to/some/other/repo
 /path/to/go-linters/bin/golangci-lint run --fix ./...
 ```
+
+## cfgstruct
+
+Use a config struct when a function reads multiple options under the same dotted prefix.
+The rule checks Gosoline `cfg.Config` getters, including `Get`, `GetString`, and `GetInt`.
+It reports distinct constant keys on the same config receiver, including nested keys with a common ancestor.
+Repeated reads of one key, separate receivers, and separate functions do not form a group.
+Dynamic keys and generated files are not checked.
+
+Replace separate reads such as `config.GetString("invoice_import.cutoff")` and
+`config.GetInt("invoice_import.max_pages")` with a config struct:
+
+```go
+type ImportSettings struct {
+	Cutoff   string `cfg:"cutoff"`
+	MaxPages int    `cfg:"max_pages" default:"10"`
+}
+
+func readSettings(config cfg.Config) (ImportSettings, error) {
+	var settings ImportSettings
+	err := config.UnmarshalKey("invoice_import", &settings)
+	return settings, err
+}
+```
+
+The diagnostic names the shared prefix and recommends `UnmarshalKey` to populate the struct.
+Preserve defaults and application-specific validation when you convert the reads.
+The rule runs through `justtrack` and does not offer an autofix.
+It does not trace receiver aliases or calls through helper functions.
 
 ## mockerylayout
 
