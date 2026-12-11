@@ -92,6 +92,7 @@ Use an inline `httpserver.With` callback with `HandleWith`. The check does not t
 | `methodorder` | No |
 | `mockerylayout` | No |
 | `mockerytest` | No |
+| `structliteral` (draft, opt-in) | No |
 
 Apply supported fixes by running the custom binary with `--fix`:
 
@@ -99,6 +100,43 @@ Apply supported fixes by running the custom binary with `--fix`:
 cd /path/to/some/other/repo
 /path/to/go-linters/bin/golangci-lint run --fix ./...
 ```
+
+## structliteral (draft, opt-in)
+
+Outside `_test.go`, struct literals with multiple initialized fields must put
+each field on a separate line, with a newline after `{` and before `}`.
+Empty literals and literals initializing exactly one field may stay compact.
+This checks initializers, not struct type declarations or function bodies.
+
+In `_test.go`, compact literals are allowed up to 120 columns. Longer compact
+or partially packed literals recommend a constructor or fixture helper;
+there is no automatic expansion or constructor extraction. Existing vertical
+fixtures and constructor bodies remain allowed. Short literals are never
+forced onto one line.
+
+The limit measures the formatted expression, excluding surrounding declarations,
+caller indentation and comments. Tabs use eight-column stops; Unicode code points
+count as one column. Raw strings retain their contents. The same check applies
+to nested, positional, aliased, generic and elided struct literals. Maps, slices,
+arrays and generated files are left alone. Helpers in ordinary `.go` files,
+including under `test/`, follow the production rule.
+
+This draft is registered separately and is **not part of `justtrack`** yet:
+
+```yaml
+linters:
+  enable: [structliteral]
+  settings:
+    custom:
+      structliteral:
+        type: module
+        original-url: github.com/justtrackio/go-linters
+```
+
+The 120-column threshold, treatment of existing vertical test literals and
+aggregate activation remain draft policy choices. Existing `noanonstruct`
+checks anonymous type declarations; `multilineblock` checks statement spacing.
+Neither checks struct initializer layout.
 
 ## cfgstruct
 
