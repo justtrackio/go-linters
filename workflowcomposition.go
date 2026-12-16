@@ -75,7 +75,7 @@ func (p *WorkflowCompositionPlugin) run(pass *analysis.Pass) (any, error) {
 		}
 
 		for field := range owner.Type().Underlying().(*types.Struct).Fields() {
-			p.checkField(field.Pos(), field.Type(), make(map[types.Type]bool), report)
+			p.checkField(pass.Pkg, field, report)
 		}
 
 		p.checkBodies(pass.TypesInfo, roots[owner], functions, report)
@@ -84,21 +84,40 @@ func (p *WorkflowCompositionPlugin) run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-func (p *WorkflowCompositionPlugin) checkField(pos token.Pos, t types.Type, seen map[types.Type]bool, report func(token.Pos, *types.TypeName)) {
-	// Named collections can refer to themselves, e.g. type Tree map[string]Tree.
-	if seen[t] {
-		return
-	}
+func (*WorkflowCompositionPlugin) checkField(pkg *types.Package, field *types.Var, report func(token.Pos, *types.TypeName)) {
+	// Follow local dependency holders, but stop at a workflow or foreign type.
+	seen := make(map[types.Type]bool)
+	pending := []types.Type{field.Type()}
 
-	seen[t] = true
-	switch container := t.Underlying().(type) {
-	case *types.Map:
-		p.checkField(pos, container.Key(), seen, report)
-		p.checkField(pos, container.Elem(), seen, report)
-	case interface{ Elem() types.Type }: // pointers, arrays, slices and channels
-		p.checkField(pos, container.Elem(), seen, report)
-	default:
-		report(pos, workflowType(t))
+	for len(pending) > 0 {
+		t := types.Unalias(pending[len(pending)-1])
+		pending = pending[:len(pending)-1]
+
+		if seen[t] {
+			continue
+		}
+
+		seen[t] = true
+		if named, ok := t.(*types.Named); ok && named.Obj().Pkg() != pkg {
+			continue
+		}
+
+		switch container := t.Underlying().(type) {
+		case *types.Struct:
+			if obj := workflowType(t); obj != nil && obj.Exported() {
+				report(field.Pos(), obj)
+
+				continue
+			}
+
+			for inner := range container.Fields() {
+				pending = append(pending, inner.Type())
+			}
+		case *types.Map:
+			pending = append(pending, container.Key(), container.Elem())
+		case interface{ Elem() types.Type }: // pointers, arrays, slices and channels
+			pending = append(pending, container.Elem())
+		}
 	}
 }
 

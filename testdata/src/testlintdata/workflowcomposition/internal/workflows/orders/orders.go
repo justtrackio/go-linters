@@ -8,7 +8,7 @@ import (
 type Get struct {
 	list    *listAlias              // want "workflow Get depends on workflow List"
 	steps   map[string][]*listAlias // want "workflow Get depends on workflow List"
-	tree    tree
+	deps    dependencies            // want "workflow Get depends on workflow List"
 	reader  Reader
 	service services.List
 	remote  workflows.List
@@ -16,10 +16,13 @@ type Get struct {
 }
 
 type (
-	Reader      interface{ Execute() }
-	List[T any] struct{}
-	listAlias   = List[int]
-	tree        map[string]tree
+	Reader       interface{ Execute() }
+	List[T any]  struct{}
+	listAlias    = List[int]
+	dependencies struct {
+		parent *dependencies
+		other  *listAlias
+	}
 )
 
 func (List[T]) Execute() {}
