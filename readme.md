@@ -1,6 +1,6 @@
 # go-linters
 
-Custom golangci-lint bundle containing the `cfgstruct`, `constlocal`, `declfilecheck`, `funcmethod`, `gosologger`, `intest`, `iferrinline`, `layerimports`, `layerlayout`, `methodfilecheck`, `methodorder`, `mockerylayout`, `mockerytest`, `multilineblock`, `noanonstruct`, and `okinline` analyzers.
+Custom golangci-lint bundle containing the `cfgstruct`, `constlocal`, `declfilecheck`, `funcmethod`, `gosologger`, `intest`, `iferrinline`, `layerimports`, `layerlayout`, `methodfilecheck`, `methodorder`, `mockerylayout`, `mockerytest`, `multilineblock`, `noanonstruct`, `okinline`, `workflowcomposition`, and `workflowstructure` analyzers.
 
 ## Install with mise
 
@@ -92,6 +92,23 @@ linters:
       justtrack: {type: module, original-url: github.com/justtrackio/go-linters}
       layerlayout: {type: module, original-url: github.com/justtrackio/go-linters}
 ```
+
+## Workflow boundaries
+
+`justtrack` runs these two checks only in the module's `internal/workflows` package and its subpackages.
+Neither checks tests, generated files, services or packages such as `internal/legacy/workflows`.
+
+`workflowstructure` treats each exported struct as one operation.
+For example, put `CancelOrder`, `NewCancelOrder` and `CancelOrder.Execute` together in `cancel_order.go`.
+Give `Execute` a `context.Context` as its first argument and make it the only exported method.
+Keep helpers private. Shared interfaces, aliases and private types can live in separate files.
+Export constructors, not standalone business functions. The rule recognizes `New<Type>` by name without prescribing its signature.
+Additional constructors can return the workflow or a pointer to it as their first result.
+
+`workflowcomposition` checks dependencies that `layerimports` cannot see inside one package.
+Do not store, embed or construct another workflow or call its methods, even private ones.
+If `CancelOrder` and `ReturnOrder` both release inventory, inject the inventory service into both workflows.
+The rule uses concrete Go types. It does not infer which workflow might implement an interface.
 
 ## HTTP authorization
 

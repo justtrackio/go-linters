@@ -38,6 +38,8 @@ func (*JustTrackPlugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
 		NewMockeryLayout,
 		NewMockeryTest,
 		NewGosoLogger,
+		NewWorkflowStructure,
+		NewWorkflowComposition,
 	}
 	analyzers := make([]*analysis.Analyzer, 0, len(constructors)+2)
 
