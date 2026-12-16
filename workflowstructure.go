@@ -43,9 +43,12 @@ func (p *WorkflowStructurePlugin) run(pass *analysis.Pass) (any, error) {
 
 	constructors := make(map[*types.TypeName]bool)
 	executors := make(map[*types.TypeName]bool)
+	excluded := make(map[*token.File]bool)
 
 	for _, file := range pass.Files {
 		if !workflowFile(pass, file) {
+			excluded[pass.Fset.File(file.Pos())] = true
+
 			continue
 		}
 
@@ -92,7 +95,7 @@ func (p *WorkflowStructurePlugin) run(pass *analysis.Pass) (any, error) {
 	seen := make(map[*token.File]*types.TypeName)
 	for obj := range workflows {
 		file := pass.Fset.File(obj.Pos())
-		p.checkPromotedMethods(pass, obj)
+		p.checkPromotedMethods(pass, obj, excluded)
 
 		expected := p.filename(obj.Name())
 		if filepath.Base(file.Name()) != expected {
@@ -120,11 +123,15 @@ func (p *WorkflowStructurePlugin) run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-func (*WorkflowStructurePlugin) checkPromotedMethods(pass *analysis.Pass, owner *types.TypeName) {
+func (*WorkflowStructurePlugin) checkPromotedMethods(pass *analysis.Pass, owner *types.TypeName, excluded map[*token.File]bool) {
 	fields := owner.Type().Underlying().(*types.Struct)
 	for method := range types.NewMethodSet(types.NewPointer(owner.Type())).Methods() {
 		path := method.Index()
-		if len(path) > 1 && method.Obj().Exported() && method.Obj().Name() != "Execute" {
+		if len(path) == 1 || !method.Obj().Exported() || method.Obj().Name() == "Execute" {
+			continue
+		}
+
+		if !excluded[pass.Fset.File(method.Obj().Pos())] {
 			pass.Reportf(fields.Field(path[0]).Pos(), "%s should expose only Execute; use a named field to avoid promoting %s", owner.Name(), method.Obj().Name())
 		}
 	}

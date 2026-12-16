@@ -7,7 +7,6 @@ import (
 
 	"github.com/golangci/plugin-module-register/register"
 	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/types/typeutil"
 )
 
 func init() {
@@ -133,22 +132,30 @@ func (*WorkflowCompositionPlugin) checkBodies(info *types.Info, bodies []*ast.Bl
 		var last token.Pos
 		for node := range ast.Preorder(body) {
 			var target *types.TypeName
+			var referenced *types.Func
+
 			switch expr := node.(type) {
 			case *ast.CompositeLit:
 				target = workflowType(info.TypeOf(expr))
 			case *ast.CallExpr:
-				switch callee := typeutil.Callee(info, expr).(type) {
-				case *types.Builtin:
-					if callee == types.Universe.Lookup("new") {
-						target = workflowType(info.TypeOf(expr))
-					}
-				case *types.Func:
-					fn, ok := functions[callee]
-					if ok && fn.owner == nil {
-						bodies = append(bodies, fn.body)
-					}
+				if id, ok := ast.Unparen(expr.Fun).(*ast.Ident); ok && info.Uses[id] == types.Universe.Lookup("new") {
+					target = workflowType(info.TypeOf(expr))
+				}
+			case *ast.SelectorExpr:
+				// Check the selection itself: a method may be passed as a callback.
+				referenced, _ = info.Uses[expr.Sel].(*types.Func)
+			case *ast.Ident:
+				if fn, ok := info.Uses[expr].(*types.Func); ok && fn.Signature().Recv() == nil {
+					referenced = fn
+				}
+			}
 
-					target = fn.owner
+			if referenced != nil {
+				fn, ok := functions[referenced.Origin()]
+				target = fn.owner
+
+				if ok && target == nil {
+					bodies = append(bodies, fn.body)
 				}
 			}
 

@@ -106,7 +106,7 @@ Export constructors, not standalone business functions. The rule recognizes `New
 Additional constructors can return the workflow or a pointer to it as their first result.
 
 `workflowcomposition` checks dependencies that `layerimports` cannot see inside one package.
-Do not store, embed or construct another workflow or call its methods, even private ones.
+Do not store, embed or construct another workflow, call its methods or use them as callbacks. This includes private methods.
 If `CancelOrder` and `ReturnOrder` both release inventory, inject the inventory service into both workflows.
 The rule uses concrete Go types. It does not infer which workflow might implement an interface.
 
