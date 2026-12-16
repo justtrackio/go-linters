@@ -1,6 +1,6 @@
 # go-linters
 
-Custom golangci-lint bundle containing the `cfgstruct`, `constlocal`, `declfilecheck`, `funcmethod`, `gosologger`, `intest`, `iferrinline`, `methodfilecheck`, `methodorder`, `mockerylayout`, `mockerytest`, `multilineblock`, `noanonstruct`, and `okinline` analyzers.
+Custom golangci-lint bundle containing the `cfgstruct`, `constlocal`, `declfilecheck`, `funcmethod`, `gosologger`, `intest`, `iferrinline`, `layerimports`, `layerlayout`, `methodfilecheck`, `methodorder`, `mockerylayout`, `mockerytest`, `multilineblock`, `noanonstruct`, and `okinline` analyzers.
 
 ## Install with mise
 
@@ -58,6 +58,40 @@ mise exec -- golangci-lint run --build-tags integration,fixtures ./...
 Refresh it with `mise upgrade github:justtrackio/go-linters`, or add that command to the shared lint task.
 A committed `mise.lock` can retain an older version.
 New releases can introduce lint failures on unchanged branches.
+
+## Internal package boundaries
+
+`justtrack` includes `layerimports`. It checks a direct import only when **both** packages belong to recognized layers under the same module's `internal/` directory.
+The first directory after `internal/` determines the layer. For example, `internal/model/api` belongs to `model`, but `internal/legacy/services` does not belong to `services`.
+
+| Importing layer | Allowed layers |
+| --- | --- |
+| `gateways` | `gateways`, `workflows`, `model` |
+| `consumers` | `consumers`, `workflows`, `model` |
+| `subscribers` | `subscribers`, `workflows`, `model` |
+| `workflows` | `services`, `model` |
+| `services` | `services`, `repositories`, `clients`, `model` |
+| `repositories` | `repositories`, `model` |
+| `clients` | `clients`, `model` |
+| `model` | `model` |
+
+Two workflow packages cannot import each other, even in one direction. Extract shared operations into a service.
+The rule does not check calls within a package or follow transitive imports.
+
+`layerlayout` is opt-in. It reports packages under `internal/` without a recognized root, layers nested inside other layers and repositories grouped by storage engine.
+For example, move `internal/repositories/mysql` to a capability such as `internal/repositories/invoices`, with `mysql.go` beside `repository.go`.
+Use only the layers you need. Both checks skip test files and generated Go files.
+
+To enforce the layout too, add `layerlayout` alongside `justtrack` in both sections:
+
+```yaml
+linters:
+  enable: [justtrack, layerlayout]
+  settings:
+    custom:
+      justtrack: {type: module, original-url: github.com/justtrackio/go-linters}
+      layerlayout: {type: module, original-url: github.com/justtrackio/go-linters}
+```
 
 ## HTTP authorization
 

@@ -30,6 +30,7 @@ func (*JustTrackPlugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
 		NewNoAnonStruct,
 		NewFuncMethod,
 		NewInTest,
+		NewLayerImports,
 		NewMethodFileCheck,
 		NewDeclFileCheck,
 		NewMultilineBlock,
