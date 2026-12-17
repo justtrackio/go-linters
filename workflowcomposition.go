@@ -154,6 +154,13 @@ func (*WorkflowCompositionPlugin) checkBodies(info *types.Info, bodies []*ast.Bl
 			var referenced *types.Func
 
 			switch expr := node.(type) {
+			case *ast.ValueSpec:
+				// A zero-valued struct constructs a workflow; a nil pointer does not.
+				if expr.Type != nil && len(expr.Values) == 0 {
+					if named, ok := types.Unalias(info.TypeOf(expr.Type)).(*types.Named); ok {
+						target = named.Obj()
+					}
+				}
 			case *ast.CompositeLit:
 				target = namedTypeObject(info.TypeOf(expr))
 			case *ast.CallExpr:

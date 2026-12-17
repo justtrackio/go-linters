@@ -50,6 +50,12 @@ func (g *Get) Execute(other listAlias) {
 	_ = g.service.Execute
 	_ = &List[string]{} // want "workflow Get depends on workflow List"
 	_ = new(listAlias)  // want "workflow Get depends on workflow List"
+	var zero listAlias  // want "workflow Get depends on workflow List"
+	var optional *listAlias
+	var initialized listAlias = listAlias{} // want "workflow Get depends on workflow List"
+	g.reader = &zero
+	g.reader = optional
+	g.reader = initialized
 	g.helper.run()
 }
 
