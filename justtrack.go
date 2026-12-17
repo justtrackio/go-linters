@@ -20,17 +20,12 @@ func (*JustTrackPlugin) GetLoadMode() string {
 }
 
 func (*JustTrackPlugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
-	var plugin register.LinterPlugin
-	var pluginAnalyzers []*analysis.Analyzer
-	var err error
-
-	constructors := []func(any) (register.LinterPlugin, error){
+	analyzers, err := buildAnalyzerGroup(
 		NewCfgStruct,
 		NewConstLocal,
 		NewNoAnonStruct,
 		NewFuncMethod,
 		NewInTest,
-		NewLayerImports,
 		NewMethodFileCheck,
 		NewDeclFileCheck,
 		NewMultilineBlock,
@@ -38,10 +33,23 @@ func (*JustTrackPlugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
 		NewMockeryLayout,
 		NewMockeryTest,
 		NewGosoLogger,
-		NewWorkflowStructure,
-		NewWorkflowComposition,
+	)
+	if err != nil {
+		return nil, err
 	}
-	analyzers := make([]*analysis.Analyzer, 0, len(constructors)+2)
+
+	plan := newInlineCompilePlanAnalyzer(inlineRule{"iferrinline", checkedError}, inlineRule{"okinline", checkedOk})
+	analyzers = append(analyzers, newIfErrInlineAnalyzer(plan), newOkInlineAnalyzer(plan), plan)
+
+	return analyzers, nil
+}
+
+func buildAnalyzerGroup(constructors ...register.NewPlugin) ([]*analysis.Analyzer, error) {
+	var plugin register.LinterPlugin
+	var pluginAnalyzers []*analysis.Analyzer
+	var err error
+
+	analyzers := make([]*analysis.Analyzer, 0, len(constructors))
 
 	for _, constructor := range constructors {
 		if plugin, err = constructor(nil); err != nil {
@@ -54,9 +62,6 @@ func (*JustTrackPlugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
 
 		analyzers = append(analyzers, pluginAnalyzers...)
 	}
-
-	plan := newInlineCompilePlanAnalyzer(inlineRule{"iferrinline", checkedError}, inlineRule{"okinline", checkedOk})
-	analyzers = append(analyzers, newIfErrInlineAnalyzer(plan), newOkInlineAnalyzer(plan), plan)
 
 	return analyzers, nil
 }

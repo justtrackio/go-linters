@@ -1,6 +1,6 @@
 # go-linters
 
-Custom golangci-lint bundle containing the `cfgstruct`, `constlocal`, `declfilecheck`, `funcmethod`, `gosologger`, `intest`, `iferrinline`, `layerimports`, `layerlayout`, `methodfilecheck`, `methodorder`, `mockerylayout`, `mockerytest`, `multilineblock`, `noanonstruct`, `okinline`, `workflowcomposition`, and `workflowstructure` analyzers.
+Custom golangci-lint bundle with two independent groups. `justtrack` checks general Go conventions. `multi-tier-architecture` enforces a layered application design. `httpauthz` is a separate, opt-in check.
 
 ## Install with mise
 
@@ -44,8 +44,8 @@ linters:
         original-url: github.com/justtrackio/go-linters
 ```
 
-The `justtrack` plugin runs the active company analyzers in the bundle.
-Do not enable individual plugins already included in the aggregate.
+`justtrack` runs `cfgstruct`, `constlocal`, `declfilecheck`, `funcmethod`, `gosologger`, `intest`, `iferrinline`, `methodfilecheck`, `methodorder`, `mockerylayout`, `mockerytest`, `multilineblock`, `noanonstruct` and `okinline`.
+It does not enforce an application architecture. Do not enable individual plugins already included in an enabled group.
 
 Existing lint commands remain unchanged when mise is activated or its shims are on `PATH`.
 For an isolated shell, load the repository's tooling explicitly:
@@ -61,7 +61,10 @@ New releases can introduce lint failures on unchanged branches.
 
 ## Internal package boundaries
 
-`justtrack` includes `layerimports`. It checks a direct import only when **both** packages belong to recognized layers under the same module's `internal/` directory.
+Enable `multi-tier-architecture` to run `layerlayout`, `layerimports`, `workflowstructure`, `workflowcomposition`, `servicestructure`, `dependencyresolution` and `transportisolation` together.
+All seven skip test and generated files. Enable individual rules instead if a module is still migrating.
+
+`layerimports` checks a direct import only when **both** packages belong to recognized layers under the same module's `internal/` directory.
 The first directory after `internal/` determines the layer. For example, `internal/model/api` belongs to `model`, but `internal/legacy/services` does not belong to `services`.
 
 | Importing layer | Allowed layers |
@@ -78,25 +81,25 @@ The first directory after `internal/` determines the layer. For example, `intern
 Two workflow packages cannot import each other, even in one direction. Extract shared operations into a service.
 The rule does not check calls within a package or follow transitive imports.
 
-`layerlayout` is opt-in. It reports packages under `internal/` without a recognized root, layers nested inside other layers and repositories grouped by storage engine.
+`layerlayout` reports packages under `internal/` without a recognized root, layers nested inside other layers and repositories grouped by storage engine.
 For example, move `internal/repositories/mysql` to a capability such as `internal/repositories/invoices`, with `mysql.go` beside `repository.go`.
-Use only the layers you need. Both checks skip test files and generated Go files.
+Use only the layers you need.
 
-To enforce the layout too, add `layerlayout` alongside `justtrack` in both sections:
+To run both groups, register and enable them in your `.golangci.yml`:
 
 ```yaml
+version: "2"
 linters:
-  enable: [justtrack, layerlayout]
+  enable: [justtrack, multi-tier-architecture]
   settings:
     custom:
       justtrack: {type: module, original-url: github.com/justtrackio/go-linters}
-      layerlayout: {type: module, original-url: github.com/justtrackio/go-linters}
+      multi-tier-architecture: {type: module, original-url: github.com/justtrackio/go-linters}
 ```
 
 ## Workflow boundaries
 
-`justtrack` runs these two checks only in the module's `internal/workflows` package and its subpackages.
-Neither checks tests, generated files, services or packages such as `internal/legacy/workflows`.
+The workflow rules apply only to the module's `internal/workflows` package and its subpackages, not to paths such as `internal/legacy/workflows`.
 
 `workflowstructure` treats each exported struct as one operation.
 For example, put `CancelOrder`, `NewCancelOrder` and `CancelOrder.Execute` together in `cancel_order.go`.
@@ -109,6 +112,25 @@ Additional constructors can return the workflow or a pointer to it as their firs
 Do not store, embed or construct another workflow, call its methods or use them as callbacks. This includes private methods.
 If `CancelOrder` and `ReturnOrder` both release inventory, inject the inventory service into both workflows.
 The rule uses concrete Go types. It does not infer which workflow might implement an interface.
+
+## Services and dependency resolution
+
+`servicestructure` expects a capability such as `internal/services/inventory` to declare its primary `Service` struct in `service.go`.
+It checks packages with exported structs. Interface-only packages need no placeholder service.
+Services can have multiple public methods, compose other services and define helper types.
+
+`dependencyresolution` checks the calls made from a workflow's `Execute` method.
+Resolve dependencies in the workflow constructor. For example, call `inventory.Provide` in `NewCancelOrder`, then call `w.inventory.Release` in `Execute`.
+The check follows statically resolved calls through helpers to Gosoline's `appctx.Get` and `appctx.Provide`.
+It also recognizes `New` and `New…` functions in service packages whose first result is the service's `Service` or `*Service`.
+Creating model values and using already injected services are fine. The analyzer does not infer concrete implementations behind interfaces.
+
+## HTTP transport isolation
+
+`transportisolation` keeps inbound HTTP handling out of workflows, services, repositories and model packages.
+Keep Gin and Gosoline HTTP server imports at the edge. Bind input there and pass `context.Context` and typed values into the workflow.
+The rule rejects references to `net/http`'s `Request`, `ResponseWriter`, `Handler` and `HandlerFunc`.
+HTTP status and method constants, headers and outbound clients are allowed.
 
 ## HTTP authorization
 

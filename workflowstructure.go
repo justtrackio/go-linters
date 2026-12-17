@@ -46,7 +46,7 @@ func (p *WorkflowStructurePlugin) run(pass *analysis.Pass) (any, error) {
 	excluded := make(map[*token.File]bool)
 
 	for _, file := range pass.Files {
-		if !workflowFile(pass, file) {
+		if !productionFile(pass, file) {
 			excluded[pass.Fset.File(file.Pos())] = true
 
 			continue
@@ -72,7 +72,7 @@ func (p *WorkflowStructurePlugin) run(pass *analysis.Pass) (any, error) {
 				continue
 			}
 
-			owner := workflowType(sig.Recv().Type())
+			owner := namedTypeObject(sig.Recv().Type())
 			if workflows[owner] == nil {
 				continue
 			}

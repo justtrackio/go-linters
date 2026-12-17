@@ -1,7 +1,6 @@
 package linters
 
 import (
-	"go/ast"
 	"go/token"
 	"strings"
 
@@ -39,7 +38,7 @@ func (p *LayerLayoutPlugin) run(pass *analysis.Pass) (any, error) {
 	}
 
 	for _, file := range pass.Files {
-		if !inTestFile(pass, file) && !ast.IsGenerated(file) {
+		if productionFile(pass, file) {
 			p.checkLayout(pass, file.Package, path)
 			break
 		}

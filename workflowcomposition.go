@@ -47,7 +47,7 @@ func (p *WorkflowCompositionPlugin) run(pass *analysis.Pass) (any, error) {
 	roots := make(map[*types.TypeName][]*ast.BlockStmt)
 
 	for _, file := range pass.Files {
-		if !workflowFile(pass, file) {
+		if !productionFile(pass, file) {
 			continue
 		}
 
@@ -104,7 +104,7 @@ func (*WorkflowCompositionPlugin) checkField(pkg *types.Package, field *types.Va
 
 		switch container := t.Underlying().(type) {
 		case *types.Struct:
-			if obj := workflowType(t); obj != nil && obj.Exported() {
+			if obj := namedTypeObject(t); obj != nil && obj.Exported() {
 				report(field.Pos(), obj)
 
 				continue
@@ -127,7 +127,7 @@ func (*WorkflowCompositionPlugin) owner(pass *analysis.Pass, fn *types.Func, wor
 		return workflowConstructor(pass, fn, workflows)
 	}
 
-	owner := workflowType(recv.Type())
+	owner := namedTypeObject(recv.Type())
 	if workflows[owner] == nil {
 		return nil
 	}
@@ -155,10 +155,10 @@ func (*WorkflowCompositionPlugin) checkBodies(info *types.Info, bodies []*ast.Bl
 
 			switch expr := node.(type) {
 			case *ast.CompositeLit:
-				target = workflowType(info.TypeOf(expr))
+				target = namedTypeObject(info.TypeOf(expr))
 			case *ast.CallExpr:
 				if id, ok := ast.Unparen(expr.Fun).(*ast.Ident); ok && info.Uses[id] == types.Universe.Lookup("new") {
-					target = workflowType(info.TypeOf(expr))
+					target = namedTypeObject(info.TypeOf(expr))
 				}
 			case *ast.SelectorExpr:
 				// Check the selection itself: a method may be passed as a callback.

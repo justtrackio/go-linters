@@ -1,7 +1,6 @@
 package linters
 
 import (
-	"go/ast"
 	"os"
 	"path/filepath"
 	"slices"
@@ -83,7 +82,7 @@ func (p *LayerImportsPlugin) run(pass *analysis.Pass) (any, error) {
 	}
 
 	for _, file := range pass.Files {
-		if inTestFile(pass, file) || ast.IsGenerated(file) {
+		if !productionFile(pass, file) {
 			continue
 		}
 

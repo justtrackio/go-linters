@@ -1,0 +1,79 @@
+package linters
+
+import (
+	"go/ast"
+	"go/token"
+	"go/types"
+	"iter"
+
+	"github.com/golangci/plugin-module-register/register"
+	"golang.org/x/tools/go/analysis"
+)
+
+func init() {
+	register.Plugin("multi-tier-architecture", NewMultiTierArchitecture)
+}
+
+// MultiTierArchitecturePlugin opts a module into the layered architecture.
+type MultiTierArchitecturePlugin struct{}
+
+func NewMultiTierArchitecture(_ any) (register.LinterPlugin, error) {
+	return &MultiTierArchitecturePlugin{}, nil
+}
+
+func (*MultiTierArchitecturePlugin) GetLoadMode() string {
+	return register.LoadModeTypesInfo
+}
+
+func (*MultiTierArchitecturePlugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
+	return buildAnalyzerGroup(
+		NewLayerLayout,
+		NewLayerImports,
+		NewWorkflowStructure,
+		NewWorkflowComposition,
+		NewServiceStructure,
+		NewDependencyResolution,
+		NewTransportIsolation,
+	)
+}
+
+func productionFile(pass *analysis.Pass, file *ast.File) bool {
+	return !inTestFile(pass, file) && !ast.IsGenerated(file)
+}
+
+func namedTypeObject(t types.Type) *types.TypeName {
+	if named := funcMethodReceiver(t); named != nil {
+		return named.Obj()
+	}
+
+	return nil
+}
+
+func exportedStructs(pass *analysis.Pass) iter.Seq2[*types.TypeName, *ast.TypeSpec] {
+	return func(yield func(*types.TypeName, *ast.TypeSpec) bool) {
+		for _, file := range pass.Files {
+			if !productionFile(pass, file) {
+				continue
+			}
+
+			for _, decl := range file.Decls {
+				group, ok := decl.(*ast.GenDecl)
+				if !ok || group.Tok != token.TYPE {
+					continue
+				}
+
+				for _, item := range group.Specs {
+					spec := item.(*ast.TypeSpec)
+					if !spec.Name.IsExported() || spec.Assign.IsValid() {
+						continue
+					}
+
+					obj := pass.TypesInfo.Defs[spec.Name].(*types.TypeName)
+					if _, ok := obj.Type().Underlying().(*types.Struct); ok && !yield(obj, spec) {
+						return
+					}
+				}
+			}
+		}
+	}
+}
