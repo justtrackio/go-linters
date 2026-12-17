@@ -1,8 +1,9 @@
 # Add a linter
 
 1. Implement the analyzer with the existing `go/analysis` plugin pattern.
-   Add active rules to `JustTrackPlugin.BuildAnalyzers` in `justtrack.go`.
-   Keep the aggregate load mode sufficient for every active analyzer.
+   Add general rules to `JustTrackPlugin.BuildAnalyzers` in `justtrack.go`.
+   Add layer-specific rules to `MultiTierArchitecturePlugin.BuildAnalyzers` in `architecture.go` instead.
+   Keep each group's load mode sufficient for its analyzers.
 
 2. Add Go fixtures under `testdata/src/testlintdata/<rule>/`.
    Mark expected diagnostics with `// want "diagnostic pattern"`.
@@ -31,5 +32,5 @@
    Do not add duplicate examples or a separate bundle case for each rule.
 
 6. Merge the change and publish a new `v*` tag.
-   Consumers enable `justtrack` once and update the bundle version or refresh `latest`.
-   Active aggregate rules need no new lint command or per-rule consumer configuration.
+   Consumers enable the groups they need and update the bundle version or refresh `latest`.
+   New rules in an enabled group need no additional consumer configuration.
