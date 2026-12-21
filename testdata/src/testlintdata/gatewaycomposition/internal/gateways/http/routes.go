@@ -95,7 +95,10 @@ func ginRoutes(r *gin.Engine, group gin.IRoutes, h *handler, dynamic orders.Exec
 		run()
 		h.finish.Execute()
 	}))
-	r.GET("/factory", h.endpoint())                        // want "Create and Ship"
+	r.GET("/factory", h.endpoint())                              // want "Create and Ship"
+	r.GET("/wrapped", h.before(func(*gin.Context) { h.ship() })) // want "Create and Ship"
+	r.GET("/wrapped-retry", h.before(func(*gin.Context) { h.start.Execute() }))
+	r.GET("/ignored", ignore(h.unregistered))
 	r.GET("/recursive", func(*gin.Context) { h.retry(1) }) // want "Create and Ship"
 	r.GET("/panic", func(*gin.Context) {                   // want "Create and Ship"
 		h.start.Execute()
@@ -145,6 +148,17 @@ func (h *handler) endpoint() gin.HandlerFunc {
 		h.start.Execute()
 		h.ship()
 	}
+}
+
+func (h *handler) before(next gin.HandlerFunc) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		h.start.Execute()
+		next(c)
+	}
+}
+
+func ignore(gin.HandlerFunc) gin.HandlerFunc {
+	return func(*gin.Context) {}
 }
 
 func (h *handler) abort() {

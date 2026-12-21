@@ -194,7 +194,7 @@ func (s repositorySignature) exposesStorage(t types.Type) bool {
 
 			return false
 		case *types.Interface:
-			return false
+			return typ.Obj().Pkg() == s.pkg && s.exposesStorage(u)
 		}
 
 		return s.exposesStorage(typ.Underlying())

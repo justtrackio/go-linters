@@ -110,6 +110,9 @@ type gatewayRoutes struct {
 	values map[*types.Var]ast.Expr
 	flows  map[gatewayCall]gatewayFlow
 	local  map[*types.Package]bool
+	outer  *gatewayRoutes
+	site   *ast.CallExpr
+	args   map[*types.Var]ast.Expr
 }
 
 func (g *gatewayRoutes) route(call *ast.CallExpr) bool {
@@ -195,51 +198,70 @@ func (g *gatewayRoutes) handler(expr ast.Expr, in gatewayFlow) gatewayFlow {
 			case packageFunctionIs(fn, "github.com/gosoline-project/authz", "Decorate"):
 				expr = e.Args[len(e.Args)-1]
 			default:
-				expr = g.binderCallback(fn, e)
+				g, expr = g.factory(fn, e)
 			}
 		default:
 			if fn := calledFunc(g.pass, expr); fn != nil {
 				return g.function(fn, in)
 			}
 
-			expr = g.values[g.variable(expr)]
+			v := g.variable(expr)
+			expr = g.values[v]
+
+			for scope := g; scope != nil; scope = scope.outer {
+				if arg := scope.args[v]; arg != nil {
+					g, expr = scope.outer, arg
+					break
+				}
+			}
 		}
 	}
 
 	return in
 }
 
-func (g *gatewayRoutes) binderCallback(fn *types.Func, call *ast.CallExpr) ast.Expr {
+// Analyze the returned handler, not just its callback. Each registration
+// has its own bindings, even when two endpoints use the same wrapper.
+func (g *gatewayRoutes) factory(fn *types.Func, call *ast.CallExpr) (*gatewayRoutes, ast.Expr) {
 	if fn == nil || fn.Pkg() != g.pass.Pkg {
-		return nil
+		return g, nil
 	}
 
 	result := namedTypeObject(g.pass.TypesInfo.TypeOf(call))
 	if result == nil || result.Name() != "HandlerFunc" || result.Pkg().Path() != gatewayGinPackage {
-		return nil
+		return g, nil
 	}
 
-	var callback ast.Expr
-	for _, arg := range call.Args {
-		if _, ok := g.pass.TypesInfo.TypeOf(arg).Underlying().(*types.Signature); ok {
-			if callback != nil {
-				return nil
-			}
+	body := g.bodies[fn.Origin()]
+	if body == nil || len(body.List) == 0 {
+		return g, nil
+	}
 
-			callback = arg
+	ret, ok := body.List[len(body.List)-1].(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 1 {
+		return g, nil
+	}
+
+	for scope := g; scope != nil; scope = scope.outer {
+		if scope.site == call {
+			return g, nil
 		}
 	}
 
-	if callback == nil {
-		// A factory can return the endpoint itself instead of wrapping a callback.
-		if body := g.bodies[fn.Origin()]; body != nil && len(body.List) > 0 {
-			if ret, ok := body.List[len(body.List)-1].(*ast.ReturnStmt); ok && len(ret.Results) == 1 {
-				return ret.Results[0]
-			}
+	bound := *g
+	bound.outer, bound.site = g, call
+	bound.flows = make(map[gatewayCall]gatewayFlow)
+	bound.args = make(map[*types.Var]ast.Expr)
+	params := fn.Origin().Signature().Params()
+
+	for i := range min(params.Len(), len(call.Args)) {
+		param := params.At(i)
+		if _, ok := param.Type().Underlying().(*types.Signature); ok {
+			bound.args[param] = call.Args[i]
 		}
 	}
 
-	return callback
+	return &bound, ret.Results[0]
 }
 
 func (g *gatewayRoutes) analyze(body *ast.BlockStmt, in gatewayFlow) gatewayFlow {
