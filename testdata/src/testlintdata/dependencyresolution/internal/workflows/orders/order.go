@@ -16,6 +16,10 @@ func NewSubmit() Submit { // want NewSubmit:"orders.NewSubmit"
 	return Submit{service: service}
 }
 
+func BuildSubmit() *Submit { return &Submit{} } // want BuildSubmit:"orders.BuildSubmit"
+
+func CreateSubmit() Submit { return Submit{} } // want CreateSubmit:"orders.CreateSubmit"
+
 func (s *Submit) Execute(ctx context.Context) {
 	registry.Get[int](ctx, "order") // want "appctx.Get"
 	orders.New()                    // want "orders.New"

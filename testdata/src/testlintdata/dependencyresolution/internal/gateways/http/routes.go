@@ -53,7 +53,9 @@ func routes(r *httpserver.Router, g *gin.Engine, h *handler) {
 		return appctx.Get[int](ctx, "key") // want "HTTP handler resolves a dependency through Get .*appctx.Get"
 	}))
 	g.GET("/inline", h.middleware, func(*gin.Context) {
-		orders.NewSubmit() // want "HTTP handler resolves a dependency through NewSubmit .*orders.NewSubmit"
+		orders.NewSubmit()    // want "HTTP handler resolves a dependency through NewSubmit .*orders.NewSubmit"
+		orders.BuildSubmit()  // want "HTTP handler resolves a dependency through BuildSubmit .*orders.BuildSubmit"
+		orders.CreateSubmit() // want "HTTP handler resolves a dependency through CreateSubmit .*orders.CreateSubmit"
 		orders.NewID()
 		_ = func() { orders.NewSubmit() }
 	})

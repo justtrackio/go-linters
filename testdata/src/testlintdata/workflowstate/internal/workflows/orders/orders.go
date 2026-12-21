@@ -87,6 +87,10 @@ type (
 type Cancel struct {
 	state
 	*dependency
+	values [2]int
+	batch  [2]state
+	refs   [2]*dependency
+	buffer []int
 }
 
 func (w *Cancel) Execute() {
@@ -94,4 +98,9 @@ func (w *Cancel) Execute() {
 	w.state.count = 1 // want "workflow Cancel writes receiver field count"
 	w.calls++
 	w.dependency.calls++
+	w.values[0] = 2    // want "workflow Cancel writes receiver field values"
+	w.values[1]++      // want "workflow Cancel writes receiver field values"
+	w.batch[1].count++ // want "workflow Cancel writes receiver field count"
+	w.refs[0].calls++
+	w.buffer[0]++
 }

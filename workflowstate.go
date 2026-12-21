@@ -89,11 +89,30 @@ func (w *workflowWrites) check(body *ast.BlockStmt, receiver *types.Var) {
 	}
 
 	write := func(expr ast.Expr) {
-		field, _ := ast.Unparen(expr).(*ast.SelectorExpr)
+		var field *ast.Ident
 
 		// Follow both explicit and promoted fields through inline storage.
 		// A pointer below the receiver leads to a different object.
-		for sel := field; sel != nil; sel, _ = ast.Unparen(sel.X).(*ast.SelectorExpr) {
+		for {
+			if index, ok := ast.Unparen(expr).(*ast.IndexExpr); ok {
+				if _, array := info.TypeOf(index.X).Underlying().(*types.Array); !array {
+					return
+				}
+
+				expr = index.X
+
+				continue
+			}
+
+			sel, _ := ast.Unparen(expr).(*ast.SelectorExpr)
+			if sel == nil {
+				return
+			}
+
+			if field == nil {
+				field = sel.Sel
+			}
+
 			selection := info.Selections[sel]
 			if selection == nil {
 				return
@@ -121,10 +140,12 @@ func (w *workflowWrites) check(body *ast.BlockStmt, receiver *types.Var) {
 			}
 
 			if root {
-				w.pass.Reportf(field.Sel.Pos(), "workflow %s writes receiver field %s during Execute; keep invocation state local", owner.Name(), field.Sel.Name)
+				w.pass.Reportf(field.Pos(), "workflow %s writes receiver field %s during Execute; keep invocation state local", owner.Name(), field.Name)
 
 				return
 			}
+
+			expr = sel.X
 		}
 	}
 

@@ -169,16 +169,6 @@ func (*DependencyResolutionPlugin) constructor(pass *analysis.Pass, fn *types.Fu
 		return false
 	}
 
-	var suffix string
-	var ok bool
-	if suffix, ok = strings.CutPrefix(fn.Name(), "New"); !ok {
-		suffix, ok = strings.CutPrefix(fn.Name(), "Provide")
-	}
-
-	if !ok || suffix != "" && !ast.IsExported(suffix) {
-		return false
-	}
-
 	sig := fn.Signature()
 
 	if sig.Recv() != nil || sig.Results().Len() == 0 {
@@ -187,6 +177,16 @@ func (*DependencyResolutionPlugin) constructor(pass *analysis.Pass, fn *types.Fu
 
 	if workflows != nil {
 		return workflowConstructor(pass, fn, workflows) != nil
+	}
+
+	var suffix string
+	var ok bool
+	if suffix, ok = strings.CutPrefix(fn.Name(), "New"); !ok {
+		suffix, ok = strings.CutPrefix(fn.Name(), "Provide")
+	}
+
+	if !ok || suffix != "" && !ast.IsExported(suffix) {
+		return false
 	}
 
 	result := namedTypeObject(sig.Results().At(0).Type())
