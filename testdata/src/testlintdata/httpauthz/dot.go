@@ -7,7 +7,7 @@ import (
 )
 
 func dot(r *httpserver.Router) {
-	r.GET("/dot", httpserver.Bind(authz.Decorate(nil, nil, nil)))
+	r.GET("/dot", httpserver.Bind(authz.Decorate[any](nil, nil, nil)))
 	// authz:exempt Public endpoint.
 	r.GET("/dot-exempt", Exempt(raw))
 }

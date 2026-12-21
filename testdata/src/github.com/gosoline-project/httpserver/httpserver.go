@@ -1,6 +1,11 @@
 package httpserver
 
-import "github.com/gin-gonic/gin"
+import (
+	"context"
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+)
 
 type (
 	Router              struct{}
@@ -20,6 +25,17 @@ func (*Router) Use(...gin.HandlerFunc)                                          
 func With[H any](factory func() *H, register func(*Router, *H)) RegisterFactoryFunc { return nil }
 func RunServers(any)                                                                {}
 func Bind(any, ...any) gin.HandlerFunc                                              { return nil }
+
+func BindR[I, O any](func(context.Context, *http.Request, *I) (O, error), ...any) gin.HandlerFunc {
+	return nil
+}
+
+func BindNR[O any](func(context.Context, *http.Request) (O, error)) gin.HandlerFunc { return nil }
+func BindN[O any](func(context.Context) (O, error)) gin.HandlerFunc                 { return nil }
+
+type SseWriter struct{}
+
+func BindSseNR(func(context.Context, *http.Request, *SseWriter) error) gin.HandlerFunc { return nil }
 
 type Pretender struct{}
 

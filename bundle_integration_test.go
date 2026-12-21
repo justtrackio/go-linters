@@ -83,6 +83,37 @@ func TestBundle(t *testing.T) {
 			strings.Contains(issue.Text, "config struct")
 	}), "expected a bundled config struct diagnostic for the invoice import options")
 
+	t.Run("architecture is opt-in", func(t *testing.T) {
+		config := filepath.Join(workspace, "architecture.yml")
+		require.NoError(t, os.WriteFile(config, []byte(`version: "2"
+linters:
+  default: none
+  enable: [multi-tier-architecture]
+  settings:
+    custom:
+      multi-tier-architecture: {type: module, original-url: github.com/justtrackio/go-linters}
+`), 0o644))
+
+		args := lintArgs(repoRoot, false, []string{"./testlintdata/..."})
+		args[1] = "--config=" + config
+		result := runBundleCommand(t, binary, args, sourceRoot, env)
+		require.Equal(t, 1, result.exitCode, "stdout:\n%s\nstderr:\n%s", result.stdout, result.stderr)
+
+		findings := decodeBundleIssues(t, result)
+		for _, rule := range []string{
+			"layerlayout", "layerimports", "layeraccess", "gatewaycomposition", "consumercomposition",
+			"workflowstructure", "workflowcomposition", "workflowstate", "servicestructure",
+			"repositorystructure", "dependencyresolution", "dependencyencapsulation", "dependencybundle",
+			"dependencynaming", "requestcontext", "transportisolation", "storageisolation", "layertestisolation",
+		} {
+			matches := func(issue bundleLintIssue) bool {
+				return strings.HasPrefix(issue.Text, rule+": ")
+			}
+			require.True(t, slices.ContainsFunc(findings, matches), "missing %s finding with multi-tier-architecture", rule)
+			require.False(t, slices.ContainsFunc(issues, matches), "unexpected %s finding with justtrack", rule)
+		}
+	})
+
 	t.Run("generated mock layout", func(t *testing.T) {
 		config := filepath.Join(workspace, "generated.yml")
 		require.NoError(t, os.WriteFile(config, []byte(`version: "2"
