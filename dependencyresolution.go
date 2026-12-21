@@ -155,10 +155,8 @@ func (*DependencyResolutionPlugin) entry(fn *types.Func, layer string, service *
 		return "workflow"
 	case service != nil && owner == service:
 		return "service"
-	case (layer == "consumers" || layer == "subscribers") && sig.Params().Len() >= 2 && contextFirst(sig):
-		if fn.Name() == "Consume" || fn.Name() == "Handle" || layer == "subscribers" && (fn.Name() == "Transform" || fn.Name() == "Persist") {
-			return strings.TrimSuffix(layer, "s")
-		}
+	case messageCallback(fn, layer):
+		return strings.TrimSuffix(layer, "s")
 	}
 
 	return ""
@@ -218,7 +216,7 @@ func (*DependencyResolutionPlugin) anchor(pass *analysis.Pass, prefix string, fn
 
 // Follow invoked callbacks with each registration's bindings, not factory setup.
 func (p *DependencyResolutionPlugin) handlers(pass *analysis.Pass, prefix string, entries map[*types.Func]string, record func(*types.Func, *types.Func, token.Pos)) {
-	routes, handlers := gatewayHandlers(pass, prefix)
+	routes, handlers := compositionIndex(pass, prefix, "gateways")
 	seen := make(map[token.Pos]bool)
 	active := make(map[*ast.BlockStmt]bool)
 	var walk func(*gatewayRoutes, ast.Expr)

@@ -16,11 +16,16 @@ func init() {
 	register.Plugin("layertestisolation", NewLayerTestIsolation)
 }
 
-var forbiddenTestMocks = map[string][]string{
-	"gateways":  {"services", "repositories", "clients"},
-	"workflows": {"repositories", "clients"},
-	"services":  {"gateways", "workflows"},
-}
+var (
+	forbiddenEntryPointMocks = []string{"services", "repositories", "clients"}
+	forbiddenTestMocks       = map[string][]string{
+		"gateways":    forbiddenEntryPointMocks,
+		"consumers":   forbiddenEntryPointMocks,
+		"subscribers": forbiddenEntryPointMocks,
+		"workflows":   {"repositories", "clients"},
+		"services":    {"gateways", "workflows"},
+	}
+)
 
 // LayerTestIsolationPlugin keeps unit tests from mocking across layer boundaries.
 type LayerTestIsolationPlugin struct{}

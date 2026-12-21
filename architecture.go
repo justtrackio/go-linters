@@ -31,6 +31,7 @@ func (*MultiTierArchitecturePlugin) BuildAnalyzers() ([]*analysis.Analyzer, erro
 		NewLayerImports,
 		NewLayerAccess,
 		NewGatewayComposition,
+		NewConsumerComposition,
 		NewWorkflowStructure,
 		NewWorkflowComposition,
 		NewWorkflowState,

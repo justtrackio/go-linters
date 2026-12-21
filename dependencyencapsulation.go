@@ -2,6 +2,7 @@ package linters
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
 	"strings"
 
@@ -27,7 +28,7 @@ func (*DependencyEncapsulationPlugin) GetLoadMode() string {
 func (p *DependencyEncapsulationPlugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
 	return []*analysis.Analyzer{{
 		Name: "dependencyencapsulation",
-		Doc:  "reports exported dependency fields on services and workflows",
+		Doc:  "reports dependencies exposed by service and workflow fields or method results",
 		Run:  p.run,
 	}}, nil
 }
@@ -53,12 +54,21 @@ func (*DependencyEncapsulationPlugin) run(pass *analysis.Pass) (any, error) {
 		consumers: make(map[*types.Var]*types.TypeName),
 	}
 
+	excluded := make(map[*token.File]bool)
+	for _, file := range pass.Files {
+		if !productionFile(pass, file) {
+			excluded[pass.Fset.File(file.Pos())] = true
+		}
+	}
+
 	if service != nil {
 		check.fields(service)
+		check.results(service, workflows, excluded)
 	}
 
 	for owner := range workflows {
 		check.fields(owner)
+		check.results(owner, workflows, excluded)
 	}
 
 	if len(check.consumers) > 0 {
@@ -87,10 +97,41 @@ func (d *dependencyFields) fields(owner *types.TypeName) {
 			continue
 		}
 
-		if d.dependency(obj) {
+		if d.dependency(obj) != "" {
 			d.report(owner, field)
 		} else if iface, ok := obj.Type().Underlying().(*types.Interface); ok && obj.Pkg() == d.pass.Pkg && !iface.Empty() {
 			d.consumers[field] = owner
+		}
+	}
+}
+
+func (d *dependencyFields) results(owner *types.TypeName, workflows map[*types.TypeName]*ast.TypeSpec, excluded map[*token.File]bool) {
+	fields := owner.Type().Underlying().(*types.Struct)
+	for method := range types.NewMethodSet(types.NewPointer(owner.Type())).Methods() {
+		fn := method.Obj().(*types.Func)
+		if !fn.Exported() || d.workflow && fn.Name() != "Execute" || excluded[d.pass.Fset.File(fn.Pos())] {
+			continue
+		}
+
+		// An embedded workflow's Execute is already checked at its declaration.
+		if len(method.Index()) > 1 && workflows[namedTypeObject(fn.Signature().Recv().Type())] != nil {
+			continue
+		}
+
+		for result := range fn.Signature().Results().Variables() {
+			obj := namedTypeObject(result.Type())
+
+			layer := d.dependency(obj)
+			if layer != "repositories" && layer != "clients" && (!d.workflow || layer != "services") {
+				continue
+			}
+
+			pos := result.Pos()
+			if path := method.Index(); len(path) > 1 {
+				pos = fields.Field(path[0]).Pos()
+			}
+
+			d.pass.Reportf(pos, "%s.%s must not return dependency %s.%s; return the operation result instead", owner.Name(), fn.Name(), obj.Pkg().Name(), obj.Name())
 		}
 	}
 }
@@ -99,11 +140,12 @@ func mockPackage(path string) bool {
 	return strings.HasSuffix(path, "/mocks") || strings.Contains(path, "/mocks/")
 }
 
-func (d *dependencyFields) dependency(obj *types.TypeName) bool {
-	pkg := obj.Pkg()
-	if pkg == nil {
-		return false
+func (d *dependencyFields) dependency(obj *types.TypeName) string {
+	if obj == nil || obj.Pkg() == nil {
+		return ""
 	}
+
+	pkg := obj.Pkg()
 
 	layer, known := d.layers[pkg]
 	if !known {
@@ -116,26 +158,28 @@ func (d *dependencyFields) dependency(obj *types.TypeName) bool {
 
 	switch typ := obj.Type().Underlying().(type) {
 	case *types.Interface:
-		return !typ.Empty() && (layer == "repositories" || layer == "clients" || layer == "services" && d.workflow)
+		if !typ.Empty() && (layer == "repositories" || layer == "clients" || layer == "services" && d.workflow) {
+			return layer
+		}
 	case *types.Struct:
-		if layer == "repositories" || layer == "clients" {
-			return adapterDependency(layer, obj)
+		if adapterDependency(layer, obj) {
+			return layer
 		}
 
-		if layer == "services" {
-			return obj.Name() == "Service" && strings.HasPrefix(strings.TrimPrefix(pkg.Path(), d.prefix), "services/")
+		if layer == "services" && obj.Name() == "Service" && strings.HasPrefix(strings.TrimPrefix(pkg.Path(), d.prefix), "services/") {
+			return layer
 		}
 
 		if layer == "workflows" && obj.Exported() {
 			for method := range obj.Type().(*types.Named).Methods() {
 				if method.Name() == "Execute" {
-					return true
+					return layer
 				}
 			}
 		}
 	}
 
-	return false
+	return ""
 }
 
 // A consumer-owned interface alone says nothing about which layer implements it.
@@ -198,7 +242,7 @@ func (d *dependencyFields) assigned(target types.Object, value ast.Expr) {
 		return
 	}
 
-	if obj := namedTypeObject(d.pass.TypesInfo.TypeOf(value)); obj != nil && d.dependency(obj) {
+	if d.dependency(namedTypeObject(d.pass.TypesInfo.TypeOf(value))) != "" {
 		d.report(owner, field)
 		delete(d.consumers, field)
 	}

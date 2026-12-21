@@ -2,6 +2,7 @@ package linters
 
 import (
 	"go/ast"
+	"go/token"
 	"go/types"
 	"strings"
 
@@ -35,27 +36,21 @@ func (p *GatewayCompositionPlugin) BuildAnalyzers() ([]*analysis.Analyzer, error
 
 func (*GatewayCompositionPlugin) run(pass *analysis.Pass) (any, error) {
 	prefix, path := internalPackage(pass)
-	if layer, _, _ := strings.Cut(path, "/"); layer != "gateways" {
+
+	layer, _, _ := strings.Cut(path, "/")
+	if layer != "gateways" {
 		return nil, nil
 	}
 
-	g, handlers := gatewayHandlers(pass, prefix)
+	g, handlers := compositionIndex(pass, prefix, layer)
 	for _, handler := range handlers {
-		if flow := g.handler(handler, gatewayFlow{}); flow.conflict {
-			first, second := flow.first.Name(), flow.second.Name()
-			if first == second {
-				first = strings.TrimPrefix(flow.first.Pkg().Path(), prefix) + "." + first
-				second = strings.TrimPrefix(flow.second.Pkg().Path(), prefix) + "." + second
-			}
-
-			pass.Reportf(handler.Pos(), "HTTP handler sequences workflows %s and %s; move the sequence into one workflow", first, second)
-		}
+		g.reportSequence(handler.Pos(), "HTTP handler", g.handler(handler, gatewayFlow{}))
 	}
 
 	return nil, nil
 }
 
-func gatewayHandlers(pass *analysis.Pass, prefix string) (*gatewayRoutes, []ast.Expr) {
+func compositionIndex(pass *analysis.Pass, prefix, layer string) (*gatewayRoutes, []ast.Expr) {
 	g := gatewayRoutes{
 		pass: pass, prefix: prefix,
 		bodies: make(map[*types.Func]*ast.BlockStmt),
@@ -89,7 +84,7 @@ func gatewayHandlers(pass *analysis.Pass, prefix string) (*gatewayRoutes, []ast.
 					}
 				}
 			case *ast.CallExpr:
-				if g.route(n) {
+				if layer == "gateways" && g.route(n) {
 					handlers = append(handlers, n.Args[len(n.Args)-1])
 				}
 			}
@@ -124,6 +119,20 @@ type gatewayRoutes struct {
 	outer  *gatewayRoutes
 	site   *ast.CallExpr
 	args   map[*types.Var]ast.Expr
+}
+
+func (g *gatewayRoutes) reportSequence(pos token.Pos, entry string, flow gatewayFlow) {
+	if !flow.conflict {
+		return
+	}
+
+	first, second := flow.first.Name(), flow.second.Name()
+	if first == second {
+		first = strings.TrimPrefix(flow.first.Pkg().Path(), g.prefix) + "." + first
+		second = strings.TrimPrefix(flow.second.Pkg().Path(), g.prefix) + "." + second
+	}
+
+	g.pass.Reportf(pos, "%s sequences workflows %s and %s; move the sequence into one workflow", entry, first, second)
 }
 
 func (g *gatewayRoutes) route(call *ast.CallExpr) bool {

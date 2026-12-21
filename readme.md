@@ -113,6 +113,14 @@ This includes handler fields wired through `httpserver.With` and callbacks forwa
 It allows mutually exclusive dispatch, multiple routes on the same handler, repeated calls to the same workflow and endpoints without a workflow.
 It does not guess which implementation an interface selects.
 
+## Consumer and subscriber composition
+
+`consumercomposition` applies the same sequencing rule to message processing in `internal/consumers` and `internal/subscribers`.
+It checks `Consume` and `Handle` methods, plus `Transform` and `Persist` on subscribers, with a context followed by message input.
+Filter events, validate input and decide whether to acknowledge or retry in the callback.
+If processing one event requires both creating an invoice and notifying the customer, call one workflow that owns both steps.
+Dispatching different events to different workflows is fine. The check follows local helpers, not dynamic interface calls.
+
 ## Workflow boundaries
 
 The workflow rules apply only to the module's `internal/workflows` package and its subpackages, not to paths such as `internal/legacy/workflows`.
@@ -142,6 +150,9 @@ Services can have multiple public methods, compose other services and define hel
 `dependencyencapsulation` checks exported dependency fields on workflows and the primary `Service`.
 Keep fields such as `store orders.Repository` private so callers cannot replace them after construction.
 Configuration, model values and response fields can remain public.
+Do not return a repository or client from a public method on `Service`, or a service from a workflow's `Execute`.
+For example, expose `Cancel(ctx, id)` instead of `Repository() orders.Repository`. Callers need the operation, not access to the store.
+This check applies to results, not parameters. Constructors can return the dependencies they build.
 
 `dependencyresolution` checks registered HTTP handlers, workflow `Execute` methods, service operations and message processing.
 Resolve dependencies at startup. For example, call `inventory.Provide` in `NewCancelOrder`, then call `w.inventory.Release` in `Execute`.
@@ -183,7 +194,7 @@ Mock the layer the code talks to directly. A gateway test should exercise reques
 
 | Unit test | Do not import mocks from |
 | --- | --- |
-| Gateway | Services, repositories, clients |
+| Gateway, consumer or subscriber | Services, repositories, clients |
 | Workflow | Repositories, clients |
 | Service | Gateways, workflows |
 

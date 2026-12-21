@@ -39,7 +39,18 @@ func NewPlace(s *checkout.Service) *Place {
 	return p
 }
 
-func (*Place) Execute(context.Context) {}
+func (p *Place) Execute(context.Context) (
+	order model.Order,
+	service orders, // want "Place.Execute must not return dependency checkout.Service"
+	reader checkout.Reader, // want "Place.Execute must not return dependency checkout.Reader"
+	repo checkout.Backend, // want "Place.Execute must not return dependency orders.MySQL"
+	client checkout.Catalog, // want "Place.Execute must not return dependency catalog.Client"
+	err error,
+) {
+	return order, p.orders, p.Reader, p.orders.Concrete, p.orders.Client, nil
+}
+
+func (p *Place) Service() *checkout.Service { return p.orders }
 
 type Retry struct {
 	*Place // want "Retry.Place"
@@ -51,6 +62,10 @@ type Search struct {
 }
 
 func NewSearch(s *checkout.Service) Search { return Search{s} }
+
+func (s Search) Execute(_ context.Context, service *checkout.Service) (model.Service, checkout.Config, finder) {
+	return model.Service{}, service.Config, s.Orders
+}
 
 type Request struct{ ID int }
 type helper struct{ Public *checkout.Service }

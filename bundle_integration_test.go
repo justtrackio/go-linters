@@ -101,7 +101,7 @@ linters:
 
 		findings := decodeBundleIssues(t, result)
 		for _, rule := range []string{
-			"layerlayout", "layerimports", "layeraccess", "gatewaycomposition",
+			"layerlayout", "layerimports", "layeraccess", "gatewaycomposition", "consumercomposition",
 			"workflowstructure", "workflowcomposition", "workflowstate", "servicestructure",
 			"repositorystructure", "dependencyresolution", "dependencyencapsulation",
 			"requestcontext", "transportisolation", "storageisolation", "layertestisolation",
