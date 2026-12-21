@@ -104,7 +104,7 @@ linters:
 			"layerlayout", "layerimports", "layeraccess", "gatewaycomposition", "consumercomposition",
 			"workflowstructure", "workflowcomposition", "workflowstate", "servicestructure",
 			"repositorystructure", "dependencyresolution", "dependencyencapsulation", "dependencybundle",
-			"requestcontext", "transportisolation", "storageisolation", "layertestisolation",
+			"dependencynaming", "requestcontext", "transportisolation", "storageisolation", "layertestisolation",
 		} {
 			matches := func(issue bundleLintIssue) bool {
 				return strings.HasPrefix(issue.Text, rule+": ")

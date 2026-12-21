@@ -52,12 +52,7 @@ func (*DependencyEncapsulationPlugin) run(pass *analysis.Pass) (any, error) {
 		consumers:       make(map[*types.Var]*types.TypeName),
 	}
 
-	excluded := make(map[*token.File]bool)
-	for _, file := range pass.Files {
-		if !productionFile(pass, file) {
-			excluded[pass.Fset.File(file.Pos())] = true
-		}
-	}
+	excluded := excludedDependencyFiles(pass)
 
 	if service != nil {
 		check.fields(service)
@@ -70,7 +65,7 @@ func (*DependencyEncapsulationPlugin) run(pass *analysis.Pass) (any, error) {
 	}
 
 	if len(check.consumers) > 0 {
-		check.initializers()
+		check.initializers(check.assigned)
 	}
 
 	return nil, nil
@@ -129,6 +124,77 @@ func (d *dependencyTypes) classify(obj *types.TypeName, serviceInterfaces bool) 
 	}
 
 	return ""
+}
+
+// A consumer-owned interface alone says nothing about which layer implements it.
+func (d *dependencyTypes) initializers(assigned func(types.Object, types.Type)) {
+	pass := d.pass
+	info := pass.TypesInfo
+	valueType := func(value ast.Expr) types.Type {
+		if sel, ok := ast.Unparen(value).(*ast.SelectorExpr); ok && sel.Sel.Name == "Execute" {
+			if selection := info.Selections[sel]; selection != nil && selection.Kind() == types.MethodVal && d.layer(selection.Obj().Pkg()) == "workflows" {
+				return selection.Recv()
+			}
+		}
+
+		return info.TypeOf(value)
+	}
+
+	assign := func(target types.Object, values []ast.Expr, i int) {
+		if len(values) == 1 {
+			if tuple, ok := info.TypeOf(values[0]).(*types.Tuple); ok {
+				assigned(target, tuple.At(i).Type())
+
+				return
+			}
+		}
+
+		if i < len(values) {
+			assigned(target, valueType(values[i]))
+		}
+	}
+
+	for _, file := range pass.Files {
+		if !productionFile(pass, file) {
+			continue
+		}
+
+		for node := range ast.Preorder(file) {
+			switch expr := node.(type) {
+			case *ast.CompositeLit:
+				obj := namedTypeObject(info.TypeOf(expr))
+				if obj == nil || obj.Pkg() != pass.Pkg {
+					continue
+				}
+
+				fields, ok := obj.Type().Underlying().(*types.Struct)
+				if !ok {
+					continue
+				}
+
+				for i, value := range expr.Elts {
+					if pair, ok := value.(*ast.KeyValueExpr); ok {
+						assigned(info.Uses[pair.Key.(*ast.Ident)], valueType(pair.Value))
+					} else {
+						assigned(fields.Field(i), valueType(value))
+					}
+				}
+			case *ast.ValueSpec:
+				for i, name := range expr.Names {
+					assign(info.Defs[name], expr.Values, i)
+				}
+			case *ast.AssignStmt:
+				for i, lhs := range expr.Lhs {
+					switch target := ast.Unparen(lhs).(type) {
+					case *ast.Ident:
+						assign(info.ObjectOf(target), expr.Rhs, i)
+					case *ast.SelectorExpr:
+						assign(info.Uses[target.Sel], expr.Rhs, i)
+					}
+				}
+			}
+		}
+	}
 }
 
 type dependencyFields struct {
@@ -195,54 +261,7 @@ func (d *dependencyFields) dependency(obj *types.TypeName) string {
 	return d.classify(obj, d.workflow)
 }
 
-// A consumer-owned interface alone says nothing about which layer implements it.
-func (d *dependencyFields) initializers() {
-	info := d.pass.TypesInfo
-	for _, file := range d.pass.Files {
-		if !productionFile(d.pass, file) {
-			continue
-		}
-
-		for node := range ast.Preorder(file) {
-			if len(d.consumers) == 0 {
-				return
-			}
-
-			switch expr := node.(type) {
-			case *ast.CompositeLit:
-				obj := namedTypeObject(info.TypeOf(expr))
-				if obj == nil || obj.Pkg() != d.pass.Pkg {
-					continue
-				}
-
-				fields, ok := obj.Type().Underlying().(*types.Struct)
-				if !ok {
-					continue
-				}
-
-				for i, value := range expr.Elts {
-					if pair, ok := value.(*ast.KeyValueExpr); ok {
-						d.assigned(info.Uses[pair.Key.(*ast.Ident)], pair.Value)
-					} else {
-						d.assigned(fields.Field(i), value)
-					}
-				}
-			case *ast.AssignStmt:
-				if len(expr.Lhs) != len(expr.Rhs) {
-					continue
-				}
-
-				for i, lhs := range expr.Lhs {
-					if sel, ok := ast.Unparen(lhs).(*ast.SelectorExpr); ok {
-						d.assigned(info.Uses[sel.Sel], expr.Rhs[i])
-					}
-				}
-			}
-		}
-	}
-}
-
-func (d *dependencyFields) assigned(target types.Object, value ast.Expr) {
+func (d *dependencyFields) assigned(target types.Object, value types.Type) {
 	field, _ := target.(*types.Var)
 	if field == nil {
 		return
@@ -255,7 +274,7 @@ func (d *dependencyFields) assigned(target types.Object, value ast.Expr) {
 		return
 	}
 
-	if d.dependency(namedTypeObject(d.pass.TypesInfo.TypeOf(value))) != "" {
+	if d.dependency(namedTypeObject(value)) != "" {
 		d.report(owner, field)
 		delete(d.consumers, field)
 	}

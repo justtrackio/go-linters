@@ -29,20 +29,28 @@ var layerImports = map[string][]string{
 	"model":        {"model"},
 }
 
+func moduleInternalPrefix(pass *analysis.Pass) string {
+	if pass.Module != nil && pass.Module.Path != "" {
+		return pass.Module.Path + "/internal/"
+	}
+
+	// GOPATH drivers have no module metadata.
+	pkg := pass.Pkg.Path()
+
+	module, _, internal := strings.Cut(pkg, "/internal/")
+	if !internal {
+		module, _, _ = strings.Cut(strings.TrimSuffix(pkg, "/internal"), "/cmd/")
+		module = strings.TrimSuffix(module, "/cmd")
+	}
+
+	return module + "/internal/"
+}
+
 // internalPackage returns the module's internal/ prefix and the path beneath it.
 func internalPackage(pass *analysis.Pass) (prefix, path string) {
 	pkg := pass.Pkg.Path()
-	var module string
 
-	if pass.Module != nil && pass.Module.Path != "" {
-		module = pass.Module.Path
-	} else {
-		// GOPATH drivers have no module metadata.
-		module, _, _ = strings.Cut(pkg, "/internal/")
-		module = strings.TrimSuffix(module, "/internal")
-	}
-
-	prefix = module + "/internal/"
+	prefix = moduleInternalPrefix(pass)
 	if pkg == strings.TrimSuffix(prefix, "/") {
 		return prefix, ""
 	}
@@ -60,10 +68,10 @@ func layerOfPackage(pass *analysis.Pass, pkg *types.Package) string {
 		return ""
 	}
 
-	prefix, _ := internalPackage(pass)
+	prefix := moduleInternalPrefix(pass)
 
 	target, local := strings.CutPrefix(pkg.Path(), prefix)
-	if !local || prefix == "" {
+	if !local {
 		return ""
 	}
 

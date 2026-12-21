@@ -148,11 +148,18 @@ It checks packages with exported structs. Interface-only packages need no placeh
 Services can have multiple public methods, compose other services and define helper types.
 
 `dependencyencapsulation` checks exported dependency fields on workflows and the primary `Service`.
-Keep fields such as `store orders.Repository` private so callers cannot replace them after construction.
+Keep fields such as `orders orders.Repository` private so callers cannot replace them after construction.
 Configuration, model values and response fields can remain public.
 Do not return a repository or client from a public method on `Service`, or a service from a workflow's `Execute`.
 For example, expose `Cancel(ctx, id)` instead of `Repository() orders.Repository`. Callers need the operation, not access to the store.
 This check applies to results, not parameters. Constructors can return the dependencies they build.
+
+`dependencynaming` checks fields, local variables and parameters in production code.
+Name workflows for the action (`cancelSubscription.Execute`), and services and repositories for the capability
+or data (`inventory.Reserve`, `orders.Find`). Avoid generic names such as `workflow`, `svc` and `repo`,
+and redundant suffixes such as `Workflow`, `Service`, `Repo` and `Repository`.
+The check uses dependency types and direct assignments, including a workflow's `Execute` method value.
+It does not infer a dependency from a callback signature or enforce an exact replacement.
 
 `dependencybundle` checks gateways, consumers, subscribers, workflows and services.
 Give each component its dependencies directly. Do not retain a collection such as `repositories.Set`, pass it to a constructor
