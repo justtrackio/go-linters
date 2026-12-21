@@ -2,6 +2,7 @@ package orders
 
 import (
 	"context"
+	"testlintdata/dependencyresolution/internal/clients/catalog"
 	"testlintdata/dependencyresolution/internal/model/appctx"
 	"testlintdata/dependencyresolution/internal/services/orders"
 
@@ -10,16 +11,17 @@ import (
 
 type Submit struct{ service *orders.Service }
 
-func NewSubmit() Submit { // want NewSubmit:"orders.New"
+func NewSubmit() Submit { // want NewSubmit:"orders.NewSubmit"
 	service, _ := orders.New()
 	return Submit{service: service}
 }
 
-func (s *Submit) Execute(ctx context.Context) { // want Execute:"appctx.Get|orders.New|appctx.Provide"
+func (s *Submit) Execute(ctx context.Context) {
 	registry.Get[int](ctx, "order") // want "appctx.Get"
 	orders.New()                    // want "orders.New"
 	orders.ForRequest()             // want "ForRequest.*orders.NewFromConfig"
 	s.load(ctx, 1)                  // want "load.*appctx.Provide"
+	s.service.Load(ctx)
 }
 
 func (s *Submit) load(ctx context.Context, retries int) {
@@ -28,7 +30,7 @@ func (s *Submit) load(ctx context.Context, retries int) {
 		return
 	}
 
-	s.service.Load(ctx)
+	catalog.Lookup(ctx)
 }
 
 type Reader interface {
@@ -46,3 +48,11 @@ func (f Fetch) Execute(ctx context.Context) {
 	generated()
 	_ = func() { orders.New() }
 }
+
+type Executor interface {
+	Execute(context.Context)
+}
+
+func NewFetch() Executor { return &Fetch{} } // want NewFetch:"orders.NewFetch"
+
+func NewID() int { return 1 }

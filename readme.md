@@ -81,6 +81,11 @@ The first directory after `internal/` determines the layer. For example, `intern
 Two workflow packages cannot import each other, even in one direction. Extract shared operations into a service.
 The rule does not check calls within a package or follow transitive imports.
 
+`layeraccess` applies the same table to method calls and method values, even when the file has no forbidden import.
+For example, `repo := w.orders.Repository(); repo.Save(ctx)` still makes the workflow responsible for storage.
+Expose `Save` on the orders service instead. The rule checks the static receiver and the method's declaring package, including promoted methods.
+It does not guess the implementation behind a local interface.
+
 `layerlayout` reports packages under `internal/` without a recognized root, layers nested inside other layers and repositories grouped by storage engine.
 For example, move `internal/repositories/mysql` to a capability such as `internal/repositories/invoices`, with `mysql.go` beside `repository.go`.
 Use only the layers you need.
@@ -104,6 +109,7 @@ For example, if a handler creates a customer and then starts a subscription, mov
 Keep binding, authorization, validation and response mapping in the handler.
 
 The check follows concrete workflow `Execute` calls through local helpers in `internal/gateways`.
+This includes handler fields wired through `httpserver.With` and callbacks forwarded through generic helpers to `BindR` and `BindNR`.
 It allows mutually exclusive dispatch, multiple routes on the same handler, repeated calls to the same workflow and endpoints without a workflow.
 It does not guess which implementation an interface selects.
 
@@ -123,17 +129,30 @@ Do not store, embed or construct another workflow, call its methods or use them 
 If `CancelOrder` and `ReturnOrder` both release inventory, inject the inventory service into both workflows.
 The rule uses concrete Go types. It does not infer which workflow might implement an interface.
 
+`workflowstate` reports writes to fields of a shared workflow in `Execute` and in private helpers it calls.
+Initialize dependencies in the constructor. Pass request data as arguments instead of writing `w.scope = scope`.
+The rule does not prohibit a service from updating its own cache.
+
 ## Services and dependency resolution
 
 `servicestructure` expects a capability such as `internal/services/inventory` to declare its primary `Service` struct in `service.go`.
 It checks packages with exported structs. Interface-only packages need no placeholder service.
 Services can have multiple public methods, compose other services and define helper types.
 
-`dependencyresolution` checks the calls made from a workflow's `Execute` method.
-Resolve dependencies in the workflow constructor. For example, call `inventory.Provide` in `NewCancelOrder`, then call `w.inventory.Release` in `Execute`.
-The check follows statically resolved calls through helpers to Gosoline's `appctx.Get` and `appctx.Provide`.
-It also recognizes `New` and `New…` functions in service packages whose first result is the service's `Service` or `*Service`.
-Creating model values and using already injected services are fine. The analyzer does not infer concrete implementations behind interfaces.
+`dependencyencapsulation` checks exported dependency fields on workflows and the primary `Service`.
+Keep fields such as `store orders.Repository` private so callers cannot replace them after construction.
+Configuration, model values and response fields can remain public.
+
+`dependencyresolution` checks registered HTTP handlers, workflow `Execute` methods, service operations and message processing.
+Resolve dependencies at startup. For example, call `inventory.Provide` in `NewCancelOrder`, then call `w.inventory.Release` in `Execute`.
+The check follows statically resolved helpers to Gosoline's `appctx.Get` and `appctx.Provide` and recognizes constructors by their result types.
+Handler factories, workflow and service constructors, model creation and calls to injected dependencies are allowed.
+
+## Request context
+
+`requestcontext` checks arguments passed to `context.Context` parameters in recognized layers.
+In a Gin handler, pass `c.Request.Context()`, not `c`. When a context is available, pass it on instead of starting over with `context.Background()` or `context.TODO()`.
+Derive timeouts and cancellation from that context. Explicit `context.WithoutCancel(ctx)` is allowed.
 
 ## HTTP transport isolation
 

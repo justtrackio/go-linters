@@ -27,7 +27,7 @@ type resolutionCall struct {
 	pos    token.Pos
 }
 
-// DependencyResolutionPlugin keeps dependency lookup out of workflow execution.
+// DependencyResolutionPlugin keeps dependency lookup out of runtime entry points.
 type DependencyResolutionPlugin struct{}
 
 func NewDependencyResolution(_ any) (register.LinterPlugin, error) {
@@ -41,7 +41,7 @@ func (*DependencyResolutionPlugin) GetLoadMode() string {
 func (p *DependencyResolutionPlugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
 	return []*analysis.Analyzer{{
 		Name:      "dependencyresolution",
-		Doc:       "reports workflows resolving dependencies during Execute",
+		Doc:       "reports handlers, workflows, services and message callbacks resolving dependencies at runtime",
 		Run:       p.run,
 		FactTypes: []analysis.Fact{new(resolutionFact)},
 	}}, nil
@@ -57,9 +57,27 @@ func (p *DependencyResolutionPlugin) run(pass *analysis.Pass) (any, error) {
 
 	workflows := workflowTypes(pass)
 	service, _ := serviceDeclaration(pass)
+	entries := make(map[*types.Func]string)
 	callers := make(map[*types.Func][]resolutionCall)
 	anchors := make(map[*types.Func]string)
 	var queue []*types.Func
+
+	record := func(caller, callee *types.Func, pos token.Pos) {
+		if _, seen := anchors[callee]; !seen {
+			anchors[callee] = p.anchor(pass, prefix, callee)
+			if anchors[callee] != "" {
+				queue = append(queue, callee)
+			}
+		}
+
+		if callee.Pkg() == pass.Pkg || anchors[callee] != "" {
+			callers[callee] = append(callers[callee], resolutionCall{caller, pos})
+		}
+	}
+
+	if layer == "gateways" {
+		p.handlers(pass, prefix, entries, record)
+	}
 
 	for _, file := range pass.Files {
 		if !productionFile(pass, file) {
@@ -73,21 +91,20 @@ func (p *DependencyResolutionPlugin) run(pass *analysis.Pass) (any, error) {
 			}
 
 			caller := pass.TypesInfo.Defs[fn.Name].(*types.Func)
-			if service != nil && p.serviceConstructor(caller, service) {
+			if entries[caller] == "handler" {
+				continue // already walked with the registration's callback bindings
+			}
+
+			if role := p.entry(caller, layer, service, workflows); role != "" {
+				entries[caller] = role
+			} else if p.constructor(pass, caller, layer, service, workflows) {
 				anchors[caller] = pass.Pkg.Name() + "." + caller.Name()
 				queue = append(queue, caller)
 			}
 
-			p.calls(pass.TypesInfo, fn.Body, func(callee *types.Func, pos token.Pos) {
-				if _, seen := anchors[callee]; !seen {
-					anchors[callee] = p.anchor(pass, prefix, callee)
-					if anchors[callee] != "" {
-						queue = append(queue, callee)
-					}
-				}
-
-				if callee.Pkg() == pass.Pkg || anchors[callee] != "" {
-					callers[callee] = append(callers[callee], resolutionCall{caller, pos})
+			p.calls(pass.TypesInfo, fn.Body, func(callee *types.Func, call *ast.CallExpr) {
+				if callee != nil {
+					record(caller, callee, call.Pos())
 				}
 			})
 		}
@@ -105,8 +122,15 @@ func (p *DependencyResolutionPlugin) run(pass *analysis.Pass) (any, error) {
 
 		for _, call := range callers[fn] {
 			caller := call.caller
-			if recv := caller.Signature().Recv(); recv != nil && caller.Name() == "Execute" && workflows[namedTypeObject(recv.Type())] != nil {
-				pass.Reportf(call.pos, "Execute resolves a dependency through %s (%s); inject it in the workflow constructor", fn.Name(), anchor)
+			if role := entries[caller]; role != "" {
+				name := "HTTP handler"
+				if role != "handler" {
+					name = caller.Name()
+				}
+
+				pass.Reportf(call.pos, "%s resolves a dependency through %s (%s); inject it in the %s constructor", name, fn.Name(), anchor, role)
+
+				continue // report at the innermost entry, not again at its callers
 			}
 
 			if anchors[caller] == "" {
@@ -119,19 +143,63 @@ func (p *DependencyResolutionPlugin) run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-func (*DependencyResolutionPlugin) serviceConstructor(fn *types.Func, service *types.TypeName) bool {
-	suffix, ok := strings.CutPrefix(fn.Name(), "New")
+func (*DependencyResolutionPlugin) entry(fn *types.Func, layer string, service *types.TypeName, workflows map[*types.TypeName]*ast.TypeSpec) string {
+	sig := fn.Signature()
+	if sig.Recv() == nil || !fn.Exported() {
+		return ""
+	}
+
+	owner := namedTypeObject(sig.Recv().Type())
+	switch {
+	case fn.Name() == "Execute" && workflows[owner] != nil:
+		return "workflow"
+	case service != nil && owner == service:
+		return "service"
+	case (layer == "consumers" || layer == "subscribers") && sig.Params().Len() >= 2 && contextFirst(sig):
+		if fn.Name() == "Consume" || fn.Name() == "Handle" || layer == "subscribers" && (fn.Name() == "Transform" || fn.Name() == "Persist") {
+			return strings.TrimSuffix(layer, "s")
+		}
+	}
+
+	return ""
+}
+
+func (*DependencyResolutionPlugin) constructor(pass *analysis.Pass, fn *types.Func, layer string, service *types.TypeName, workflows map[*types.TypeName]*ast.TypeSpec) bool {
+	if service == nil && workflows == nil && layer != "repositories" {
+		return false
+	}
+
+	var suffix string
+	var ok bool
+	if suffix, ok = strings.CutPrefix(fn.Name(), "New"); !ok {
+		suffix, ok = strings.CutPrefix(fn.Name(), "Provide")
+	}
+
 	if !ok || suffix != "" && !ast.IsExported(suffix) {
 		return false
 	}
 
 	sig := fn.Signature()
 
-	return sig.Recv() == nil && sig.Results().Len() > 0 && namedTypeObject(sig.Results().At(0).Type()) == service
+	if sig.Recv() != nil || sig.Results().Len() == 0 {
+		return false
+	}
+
+	if workflows != nil {
+		return workflowConstructor(pass, fn, workflows) != nil
+	}
+
+	result := namedTypeObject(sig.Results().At(0).Type())
+	return result != nil && (result == service ||
+		layer == "repositories" && result.Pkg() == fn.Pkg() && result.Name() == "Repository")
 }
 
 func (*DependencyResolutionPlugin) anchor(pass *analysis.Pass, prefix string, fn *types.Func) string {
 	pkg := fn.Pkg()
+	if pkg == nil {
+		return ""
+	}
+
 	if pkg.Path() == "github.com/justtrackio/gosoline/pkg/appctx" && fn.Signature().Recv() == nil && (fn.Name() == "Get" || fn.Name() == "Provide") {
 		return "appctx." + fn.Name()
 	}
@@ -149,7 +217,49 @@ func (*DependencyResolutionPlugin) anchor(pass *analysis.Pass, prefix string, fn
 	return ""
 }
 
-func (p *DependencyResolutionPlugin) calls(info *types.Info, body *ast.BlockStmt, visit func(*types.Func, token.Pos)) {
+// Follow invoked callbacks with each registration's bindings, not factory setup.
+func (p *DependencyResolutionPlugin) handlers(pass *analysis.Pass, prefix string, entries map[*types.Func]string, record func(*types.Func, *types.Func, token.Pos)) {
+	routes, handlers := gatewayHandlers(pass, prefix)
+	seen := make(map[token.Pos]bool)
+	active := make(map[*ast.BlockStmt]bool)
+	var walk func(*gatewayRoutes, ast.Expr)
+	walk = func(scope *gatewayRoutes, expr ast.Expr) {
+		scope, body, fn := scope.resolve(expr)
+		if fn != nil && fn.Pkg() != pass.Pkg {
+			// A sibling package exports the lookup fact, not the handler body.
+			entries[nil] = "handler"
+			record(nil, fn, expr.Pos())
+
+			return
+		}
+
+		if fn != nil {
+			body = scope.bodies[fn]
+		}
+
+		if body == nil || active[body] {
+			return
+		}
+
+		entries[fn] = "handler" // nil denotes an inline callback
+		active[body] = true
+		p.calls(pass.TypesInfo, body, func(callee *types.Func, call *ast.CallExpr) {
+			if callee == nil {
+				walk(scope, call.Fun)
+			} else if !seen[call.Pos()] {
+				seen[call.Pos()] = true
+				record(fn, callee, call.Pos())
+			}
+		})
+		delete(active, body)
+	}
+
+	for _, handler := range handlers {
+		walk(routes, handler)
+	}
+}
+
+func (p *DependencyResolutionPlugin) calls(info *types.Info, body *ast.BlockStmt, visit func(*types.Func, *ast.CallExpr)) {
 	ast.Inspect(body, func(node ast.Node) bool {
 		switch expr := node.(type) {
 		case *ast.FuncLit:
@@ -158,7 +268,9 @@ func (p *DependencyResolutionPlugin) calls(info *types.Info, body *ast.BlockStmt
 			if lit, ok := ast.Unparen(expr.Fun).(*ast.FuncLit); ok {
 				p.calls(info, lit.Body, visit)
 			} else if fn := typeutil.StaticCallee(info, expr); fn != nil {
-				visit(fn.Origin(), expr.Pos())
+				visit(fn.Origin(), expr)
+			} else {
+				visit(nil, expr)
 			}
 		}
 

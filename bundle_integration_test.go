@@ -101,9 +101,10 @@ linters:
 
 		findings := decodeBundleIssues(t, result)
 		for _, rule := range []string{
-			"layerlayout", "layerimports", "gatewaycomposition", "workflowstructure", "workflowcomposition",
-			"servicestructure", "repositorystructure", "dependencyresolution", "transportisolation",
-			"storageisolation", "layertestisolation",
+			"layerlayout", "layerimports", "layeraccess", "gatewaycomposition",
+			"workflowstructure", "workflowcomposition", "workflowstate", "servicestructure",
+			"repositorystructure", "dependencyresolution", "dependencyencapsulation",
+			"requestcontext", "transportisolation", "storageisolation", "layertestisolation",
 		} {
 			matches := func(issue bundleLintIssue) bool {
 				return strings.HasPrefix(issue.Text, rule+": ")

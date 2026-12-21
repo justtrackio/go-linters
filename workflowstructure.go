@@ -86,7 +86,7 @@ func (p *WorkflowStructurePlugin) run(pass *analysis.Pass) (any, error) {
 			executors[owner] = true
 			p.checkLocation(pass, owner, fn)
 
-			if !p.contextFirst(sig) {
+			if !contextFirst(sig) {
 				pass.Reportf(fn.Name.Pos(), "make context.Context the first parameter of %s.Execute", owner.Name())
 			}
 		}
@@ -142,16 +142,6 @@ func (*WorkflowStructurePlugin) checkLocation(pass *analysis.Pass, owner *types.
 	if file != pass.Fset.File(fn.Pos()) {
 		pass.Reportf(fn.Name.Pos(), "move %s to %s with %s", fn.Name.Name, filepath.Base(file.Name()), owner.Name())
 	}
-}
-
-func (*WorkflowStructurePlugin) contextFirst(sig *types.Signature) bool {
-	if sig.Params().Len() == 0 {
-		return false
-	}
-
-	named, ok := types.Unalias(sig.Params().At(0).Type()).(*types.Named)
-
-	return ok && named.Obj().Name() == "Context" && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "context"
 }
 
 func (*WorkflowStructurePlugin) filename(name string) string {

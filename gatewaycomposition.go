@@ -39,6 +39,23 @@ func (*GatewayCompositionPlugin) run(pass *analysis.Pass) (any, error) {
 		return nil, nil
 	}
 
+	g, handlers := gatewayHandlers(pass, prefix)
+	for _, handler := range handlers {
+		if flow := g.handler(handler, gatewayFlow{}); flow.conflict {
+			first, second := flow.first.Name(), flow.second.Name()
+			if first == second {
+				first = strings.TrimPrefix(flow.first.Pkg().Path(), prefix) + "." + first
+				second = strings.TrimPrefix(flow.second.Pkg().Path(), prefix) + "." + second
+			}
+
+			pass.Reportf(handler.Pos(), "HTTP handler sequences workflows %s and %s; move the sequence into one workflow", first, second)
+		}
+	}
+
+	return nil, nil
+}
+
+func gatewayHandlers(pass *analysis.Pass, prefix string) (*gatewayRoutes, []ast.Expr) {
 	g := gatewayRoutes{
 		pass: pass, prefix: prefix,
 		bodies: make(map[*types.Func]*ast.BlockStmt),
@@ -79,19 +96,7 @@ func (*GatewayCompositionPlugin) run(pass *analysis.Pass) (any, error) {
 		}
 	}
 
-	for _, handler := range handlers {
-		if flow := g.handler(handler, gatewayFlow{}); flow.conflict {
-			first, second := flow.first.Name(), flow.second.Name()
-			if first == second {
-				first = strings.TrimPrefix(flow.first.Pkg().Path(), prefix) + "." + first
-				second = strings.TrimPrefix(flow.second.Pkg().Path(), prefix) + "." + second
-			}
-
-			pass.Reportf(handler.Pos(), "HTTP handler sequences workflows %s and %s; move the sequence into one workflow", first, second)
-		}
-	}
-
-	return nil, nil
+	return &g, handlers
 }
 
 const gatewayGinPackage = "github.com/gin-gonic/gin"
@@ -182,27 +187,37 @@ func (g *gatewayRoutes) variable(expr ast.Expr) *types.Var {
 }
 
 func (g *gatewayRoutes) handler(expr ast.Expr, in gatewayFlow) gatewayFlow {
+	scope, body, fn := g.resolve(expr)
+	if fn != nil {
+		return scope.function(fn, in)
+	}
+
+	return scope.analyze(body, in)
+}
+
+// Keep the factory bindings of the resolved literal or named callback.
+func (g *gatewayRoutes) resolve(expr ast.Expr) (*gatewayRoutes, *ast.BlockStmt, *types.Func) {
 	seen := make(map[ast.Expr]bool)
 	for expr != nil && !seen[expr] {
 		seen[expr] = true
 		switch e := ast.Unparen(expr).(type) {
 		case *ast.FuncLit:
-			return g.analyze(e.Body, in)
+			return g, e.Body, nil
 		case *ast.CallExpr:
 			fn := calledFunc(g.pass, e.Fun)
 			switch {
 			case g.pass.TypesInfo.Types[e.Fun].IsType():
 				expr = e.Args[0] // explicit conversion to a handler type
-			case packageFunctionIs(fn, httpServerPackage, "Bind"), packageFunctionIs(fn, authzHTTPPackage, "Exempt"):
+			case g.binder(fn), packageFunctionIs(fn, authzHTTPPackage, "Exempt"):
 				expr = e.Args[0]
-			case packageFunctionIs(fn, "github.com/gosoline-project/authz", "Decorate"):
-				expr = e.Args[len(e.Args)-1]
+			case len(e.Args) >= 3 && packageFunctionIs(fn, "github.com/gosoline-project/authz", "Decorate"):
+				expr = e.Args[2] // optional decorator settings follow the callback
 			default:
 				g, expr = g.factory(fn, e)
 			}
 		default:
 			if fn := calledFunc(g.pass, expr); fn != nil {
-				return g.function(fn, in)
+				return g, nil, fn.Origin()
 			}
 
 			v := g.variable(expr)
@@ -217,7 +232,20 @@ func (g *gatewayRoutes) handler(expr ast.Expr, in gatewayFlow) gatewayFlow {
 		}
 	}
 
-	return in
+	return g, nil, nil
+}
+
+func (*gatewayRoutes) binder(fn *types.Func) bool {
+	if fn == nil || fn.Pkg() == nil || fn.Pkg().Path() != httpServerPackage || fn.Signature().Recv() != nil {
+		return false
+	}
+
+	switch fn.Name() {
+	case "Bind", "BindR", "BindN", "BindNR", "BindSse", "BindSseR", "BindSseN", "BindSseNR":
+		return true
+	}
+
+	return false
 }
 
 // Analyze the returned handler, not just its callback. Each registration
@@ -354,7 +382,7 @@ func (g *gatewayRoutes) analyze(body *ast.BlockStmt, in gatewayFlow) gatewayFlow
 
 func (g *gatewayRoutes) function(fn *types.Func, in gatewayFlow) gatewayFlow {
 	if fn.Pkg() == g.pass.Pkg {
-		return g.analyze(g.bodies[fn.Origin()], in)
+		return g.analyze(g.bodies[fn], in)
 	}
 
 	if fn.Name() != "Execute" || fn.Signature().Recv() == nil {

@@ -35,9 +35,9 @@ func routes(r *hs.Router) {
 
 	group := r.Group("/v1").Group("")
 	group.Use(raw)
-	group.GET("/a", hs.Bind(authz.Decorate(nil, nil, nil)))
-	group.POST("/shadow", hs.Bind(authz.Decorate(shadowAuthorizer, nil, nil), nil))
-	group.Handle("GET", "/c", hs.Bind(authz.Decorate(nil, nil, nil)))
+	group.GET("/a", hs.Bind(authz.Decorate[any](nil, nil, nil)))
+	group.POST("/shadow", hs.Bind(authz.Decorate[any](shadowAuthorizer, nil, nil), nil))
+	group.Handle("GET", "/c", hs.Bind(authz.Decorate[any](nil, nil, nil)))
 	// authz:exempt Public with an explicit type.
 	group.GET("/typed-exempt", auth.Exempt[gin.HandlerFunc](raw))
 	// authz:exempt Public health check.
@@ -48,7 +48,7 @@ func routes(r *hs.Router) {
 		// authz:exempt Public endpoint.
 		auth.Exempt(raw),
 	)
-	group.GET("/parens", hs.Bind(authz.Decorate(nil, nil, nil)))
+	group.GET("/parens", hs.Bind(authz.Decorate[any](nil, nil, nil)))
 	group.HandleWith(hs.With[int](makeHandler, func(r *hs.Router, h *int) {
 		// authz:exempt Public nested endpoint.
 		r.GET("/nested", auth.Exempt(raw))
@@ -56,13 +56,13 @@ func routes(r *hs.Router) {
 	GET("unrelated", raw)
 
 	r.GET("/raw", raw)                                                                           // want "exactly one direct"
-	r.GET("/unbound", authz.Decorate(nil, nil, raw).(gin.HandlerFunc))                           // want "exactly one direct"
+	r.GET("/unbound", authz.Decorate[any](nil, nil, raw).(gin.HandlerFunc))                      // want "exactly one direct"
 	r.GET("/undecorated", hs.Bind(raw))                                                          // want "exactly one direct"
-	r.GET("/wrong-nesting", wrap(hs.Bind(authz.Decorate(nil, nil, nil))))                        // want "exactly one direct"
-	r.GET("/fake-bind", (fakeHTTPServer{}).Bind(authz.Decorate(nil, nil, nil)))                  // want "exactly one direct"
+	r.GET("/wrong-nesting", wrap(hs.Bind(authz.Decorate[any](nil, nil, nil))))                   // want "exactly one direct"
+	r.GET("/fake-bind", (fakeHTTPServer{}).Bind(authz.Decorate[any](nil, nil, nil)))             // want "exactly one direct"
 	r.GET("/fake-decorate", hs.Bind((fakeAuthz{}).Decorate(nil, nil, nil)))                      // want "exactly one direct"
 	r.GET("/fake-exempt", (fakeHTTPServer{}).Exempt(raw))                                        // want "exactly one direct"
-	r.GET("/same-package-bind-method", (hs.Pretender{}).Bind(authz.Decorate(nil, nil, nil)))     // want "exactly one direct"
+	r.GET("/same-package-bind-method", (hs.Pretender{}).Bind(authz.Decorate[any](nil, nil, nil))) // want "exactly one direct"
 	r.GET("/same-package-decorate-method", hs.Bind((authz.Pretender{}).Decorate(nil, nil, nil))) // want "exactly one direct"
 	r.GET("/same-package-exempt-method", (auth.Pretender{}).Exempt(raw))                         // want "exactly one direct"
 	r.GET("/missing", auth.Exempt(raw))                                                          // want "authz:exempt <reason>"

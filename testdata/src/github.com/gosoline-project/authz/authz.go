@@ -1,6 +1,6 @@
 package authz
 
-func Decorate(authorizer, policy, handler any) any { return handler }
+func Decorate[H any](authorizer, policy any, handler H, options ...any) H { return handler }
 
 type Pretender struct{}
 

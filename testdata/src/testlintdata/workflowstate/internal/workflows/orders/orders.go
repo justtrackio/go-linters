@@ -1,0 +1,72 @@
+package orders
+
+type Create struct {
+	store *store
+	count int
+}
+
+type store struct{ count int }
+
+func (s *store) save() { s.count++ }
+
+func NewCreate(s *store) *Create {
+	w := &Create{}
+	w.store = s
+	w.initialize()
+
+	return w
+}
+
+func (w *Create) initialize() { w.count = 0 }
+
+func (w *Create) Execute(n int) {
+	w.count = n             // want "workflow Create writes receiver field count"
+	w.count, n = n, 0       // want "workflow Create writes receiver field count"
+	(*w).count += n         // want "workflow Create writes receiver field count"
+	for w.count = range n { // want "workflow Create writes receiver field count"
+	}
+
+	alias := w
+	alias.count++ // want "workflow Create writes receiver field count"
+	alias.prepare()
+	(*Create).prepare(w)
+
+	var current *Create
+	alias, current = NewCreate(w.store), alias
+	current.count++ // want "workflow Create writes receiver field count"
+	alias.count++
+	alias.initialize()
+
+	target := &Create{}
+	if n > 0 {
+		target = w
+		target.count++ // want "workflow Create writes receiver field count"
+	} else {
+		target.count++
+	}
+
+	w.store.save()
+	w.store.count++
+	result := struct{ count int }{}
+	result.count = w.count
+	copy := *w
+	copy.count++
+	copy.initialize()
+	_ = w.initialize
+	_ = func() { w.count++ }
+	func() { w.count++ }() // want "workflow Create writes receiver field count"
+}
+
+func (w *Create) prepare() {
+	w.count-- // want "workflow Create writes receiver field count"
+	current := w
+	update(1, current, NewCreate(w.store))
+}
+
+func update(n int, current, other *Create) {
+	current.count += n // want "workflow Create writes receiver field count"
+	other.count += n
+	if n > 0 {
+		update(n-1, current, other)
+	}
+}

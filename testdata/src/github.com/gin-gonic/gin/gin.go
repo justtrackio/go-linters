@@ -1,6 +1,14 @@
 package gin
 
-type Context struct{}
+import (
+	"context"
+	"net/http"
+)
+
+type Context struct {
+	context.Context
+	Request *http.Request
+}
 
 type HandlerFunc func(*Context)
 

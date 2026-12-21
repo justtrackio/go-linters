@@ -12,5 +12,5 @@ func TestDependencyResolution(t *testing.T) {
 	require.NoError(t, err)
 	analyzers, err := plugin.BuildAnalyzers()
 	require.NoError(t, err)
-	analysistest.Run(t, testdataDir(t), analyzers[0], "testlintdata/dependencyresolution/internal/workflows/...", "testlintdata/dependencyresolution/internal/workflowslegacy")
+	analysistest.Run(t, testdataDir(t), analyzers[0], "testlintdata/dependencyresolution/internal/...")
 }

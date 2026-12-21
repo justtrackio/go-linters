@@ -29,12 +29,16 @@ func (*MultiTierArchitecturePlugin) BuildAnalyzers() ([]*analysis.Analyzer, erro
 	return buildAnalyzerGroup(
 		NewLayerLayout,
 		NewLayerImports,
+		NewLayerAccess,
 		NewGatewayComposition,
 		NewWorkflowStructure,
 		NewWorkflowComposition,
+		NewWorkflowState,
 		NewServiceStructure,
 		NewRepositoryStructure,
 		NewDependencyResolution,
+		NewDependencyEncapsulation,
+		NewRequestContext,
 		NewTransportIsolation,
 		NewStorageIsolation,
 		NewLayerTestIsolation,
@@ -80,4 +84,14 @@ func exportedStructs(pass *analysis.Pass) iter.Seq2[*types.TypeName, *ast.TypeSp
 			}
 		}
 	}
+}
+
+func contextFirst(sig *types.Signature) bool {
+	return sig.Params().Len() > 0 && isContext(sig.Params().At(0).Type())
+}
+
+func isContext(t types.Type) bool {
+	named, ok := types.Unalias(t).(*types.Named)
+
+	return ok && named.Obj().Name() == "Context" && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "context"
 }

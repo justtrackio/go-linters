@@ -1,6 +1,7 @@
 package linters
 
 import (
+	"go/types"
 	"os"
 	"path/filepath"
 	"slices"
@@ -53,6 +54,27 @@ func internalPackage(pass *analysis.Pass) (prefix, path string) {
 	return "", ""
 }
 
+// Resolve a type's declaring package, not the package that handed it to the caller.
+func layerOfPackage(pass *analysis.Pass, pkg *types.Package) string {
+	if pkg == nil {
+		return ""
+	}
+
+	prefix, _ := internalPackage(pass)
+
+	target, local := strings.CutPrefix(pkg.Path(), prefix)
+	if !local || prefix == "" {
+		return ""
+	}
+
+	layer, _, _ := strings.Cut(target, "/")
+	if layerImports[layer] == nil || pkg != pass.Pkg && !inModule(pass.Module, target) {
+		return ""
+	}
+
+	return layer
+}
+
 // LayerImportsPlugin checks direct imports between recognized layers.
 type LayerImportsPlugin struct{}
 
@@ -99,7 +121,7 @@ func (p *LayerImportsPlugin) run(pass *analysis.Pass) (any, error) {
 				continue
 			}
 
-			pass.Reportf(spec.Path.Pos(), "%s must not import %s (internal/%s); %s", from, to, target, p.advice(from))
+			pass.Reportf(spec.Path.Pos(), "%s must not import %s (internal/%s); %s", from, to, target, layerAdvice(from))
 		}
 	}
 
@@ -134,7 +156,7 @@ func inModule(module *analysis.Module, target string) bool {
 	return false
 }
 
-func (*LayerImportsPlugin) advice(from string) string {
+func layerAdvice(from string) string {
 	switch from {
 	case "gateways", "consumers", "subscribers":
 		return "delegate the operation to a workflow and keep input and output handling at the entry point"
