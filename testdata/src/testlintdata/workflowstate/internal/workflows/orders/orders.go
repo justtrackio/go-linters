@@ -70,3 +70,11 @@ func update(n int, current, other *Create) {
 		update(n-1, current, other)
 	}
 }
+
+type Update[T any] struct{ value T }
+
+func (w *Update[T]) Execute(value T) { w.set(value) }
+
+func (w *Update[T]) set(value T) {
+	w.value = value // want "workflow Update writes receiver field value"
+}

@@ -108,6 +108,46 @@ func ginRoutes(r *gin.Engine, group gin.IRoutes, h *handler, dynamic orders.Exec
 		h.abort()
 		h.start.Execute()
 	})
+	r.GET("/deferred-abort", func(*gin.Context) { // want "Create and Ship"
+		defer h.abort()
+		h.start.Execute()
+	})
+	r.GET("/conditional-abort", func(c *gin.Context) { // want "Create and Ship"
+		h.start.Execute()
+		defer func() {
+			if c == nil {
+				h.abort()
+			}
+		}()
+	})
+	r.GET("/conditional-return", func(c *gin.Context) {
+		func() {
+			if c == nil {
+				h.abort()
+			}
+		}()
+		h.start.Execute()
+	})
+	r.GET("/unwind", func(*gin.Context) { // want "Ship and Create"
+		defer h.start.Execute()
+		h.abort()
+	})
+	r.GET("/defer-stack", func(*gin.Context) { // want "Ship and Create"
+		defer h.start.Execute()
+		defer h.ship()
+		defer func() { panic("abort") }()
+	})
+	r.GET("/deferred-args", func(*gin.Context) { // want "Ship and Create"
+		defer notify(h.ship())
+		h.start.Execute()
+	})
+	r.GET("/deferred-branches", func(c *gin.Context) {
+		if c == nil {
+			defer h.abort()
+		} else {
+			defer h.start.Execute()
+		}
+	})
 	r.GET("/notify", func(*gin.Context) { // want "Create and Ship"
 		h.start.Execute()
 		go notify(h.ship())

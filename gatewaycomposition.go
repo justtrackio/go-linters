@@ -108,6 +108,12 @@ type gatewayCall struct {
 	in   gatewayFlow
 }
 
+// Keep paths with different deferred work separate at a control-flow join.
+type gatewayBlock struct {
+	block    *cfg.Block
+	deferred gatewayFlow
+}
+
 type gatewayRoutes struct {
 	pass   *analysis.Pass
 	prefix string
@@ -308,24 +314,28 @@ func (g *gatewayRoutes) analyze(body *ast.BlockStmt, in gatewayFlow) gatewayFlow
 		id, ok := ast.Unparen(call.Fun).(*ast.Ident)
 		return !ok || g.pass.TypesInfo.Uses[id] != types.Universe.Lookup("panic")
 	})
-	seen := make(map[*cfg.Block]gatewayFlow)
-	var visit func(*cfg.Block, gatewayFlow)
-	visit = func(block *cfg.Block, flow gatewayFlow) {
-		prev, visited := seen[block]
-		flow = prev.join(flow)
+	seen := make(map[gatewayBlock]gatewayFlow)
+	var visit func(*cfg.Block, gatewayFlow, gatewayFlow)
+	visit = func(block *cfg.Block, flow, deferred gatewayFlow) {
+		state := gatewayBlock{block, deferred}
+		prev, visited := seen[state]
+		flow.gatewayTrace = prev.gatewayTrace.join(flow.gatewayTrace)
 
 		if result.conflict || visited && prev == flow {
 			return
 		}
 
-		seen[block] = flow
+		seen[state] = flow
 
 		for _, node := range block.Nodes {
-			// Arguments and receivers of a go statement are evaluated here;
-			// the goroutine itself does not run on the handler's path.
-			var async *ast.CallExpr
-			if stmt, ok := node.(*ast.GoStmt); ok {
-				async = stmt.Call
+			// Go and defer evaluate receivers and arguments immediately.
+			// Only defer schedules the outer call on this function's exit.
+			var delayed *ast.CallExpr
+			switch stmt := node.(type) {
+			case *ast.GoStmt:
+				delayed = stmt.Call
+			case *ast.DeferStmt:
+				delayed = stmt.Call
 			}
 
 			// Evaluate arguments before entering the called helper.
@@ -344,8 +354,21 @@ func (g *gatewayRoutes) analyze(body *ast.BlockStmt, in gatewayFlow) gatewayFlow
 						ast.Inspect(arg, visitExpr)
 					}
 
-					if e != async && !flow.conflict && !flow.stopped {
+					if e != delayed && !flow.conflict && !flow.stopped {
 						flow = g.handler(e.Fun, flow)
+						// Panicking paths unwind now. Only normal returns reach
+						// subsequent statements and newly registered defers.
+						if flow.panics && !flow.conflict {
+							exit := flow.panicked.then(deferred.exits())
+							if exit.conflict {
+								flow = gatewayFlow{gatewayTrace: exit}
+							} else {
+								result.panics = true
+								flow.panics = false
+								result.panicked = result.panicked.join(exit)
+								flow.panicked = gatewayTrace{}
+							}
+						}
 					}
 
 					return false
@@ -363,18 +386,36 @@ func (g *gatewayRoutes) analyze(body *ast.BlockStmt, in gatewayFlow) gatewayFlow
 			if flow.stopped {
 				return
 			}
+
+			if stmt, ok := node.(*ast.DeferStmt); ok {
+				// Prepend in LIFO order without growing a stack around loops.
+				deferred = g.handler(stmt.Call.Fun, gatewayFlow{}).then(deferred)
+			}
 		}
 
-		if block.Return() != nil {
-			result = result.join(flow)
+		if len(block.Succs) == 0 {
+			flow = flow.then(deferred)
+			if flow.conflict {
+				result = flow
+			} else if block.Return() == nil {
+				result.panics = true
+				result.panicked = result.panicked.join(flow.exits())
+			} else {
+				result.gatewayTrace = result.gatewayTrace.join(flow.gatewayTrace)
+				result.panics = result.panics || flow.panics
+				result.panicked = result.panicked.join(flow.panicked)
+				result.stopped = result.stopped && flow.stopped
+			}
+
+			return
 		}
 
 		for _, next := range block.Succs {
-			visit(next, flow)
+			visit(next, flow, deferred)
 		}
 	}
 
-	visit(graph.Blocks[0], in)
+	visit(graph.Blocks[0], in, gatewayFlow{})
 	g.flows[key] = result
 
 	return result
@@ -409,31 +450,85 @@ func (g *gatewayRoutes) function(fn *types.Func, in gatewayFlow) gatewayFlow {
 		return in
 	}
 
-	if in.first == nil {
-		return gatewayFlow{first: obj}
-	}
-
-	if in.first != obj {
-		return gatewayFlow{first: in.first, second: obj, conflict: true}
-	}
-
-	if in.second != nil {
-		return gatewayFlow{first: in.second, second: obj, conflict: true}
-	}
+	in.gatewayTrace = in.gatewayTrace.then(gatewayTrace{first: obj})
 
 	return in
 }
 
-// Two alternatives suffice: any subsequent workflow differs from at least
-// one of them. Joining branches alone is not evidence of a sequence.
+// Keep panic exits separate: they run outer defers but cannot reach the
+// caller's next statement.
 type gatewayFlow struct {
-	first, second *types.TypeName
-	conflict      bool
-	stopped       bool
+	gatewayTrace
+	panicked gatewayTrace
+	panics   bool
+	stopped  bool
 }
 
-func (f gatewayFlow) join(other gatewayFlow) gatewayFlow {
+func (f gatewayFlow) exits() gatewayTrace {
+	return f.gatewayTrace.join(f.panicked)
+}
+
+// Deferred calls run after both normal returns and panics.
+func (f gatewayFlow) then(next gatewayFlow) gatewayFlow {
+	if f.conflict {
+		return f
+	}
+
+	if next.conflict {
+		return next
+	}
+
+	var panicked gatewayTrace
+	if f.panics {
+		panicked = f.panicked.then(next.exits())
+	}
+
+	if !f.stopped && next.panics {
+		panicked = panicked.join(f.gatewayTrace.then(next.panicked))
+	}
+
+	if panicked.conflict {
+		return gatewayFlow{gatewayTrace: panicked}
+	}
+
+	result := gatewayFlow{panicked: panicked, panics: f.panics || !f.stopped && next.panics, stopped: f.stopped || next.stopped}
+	if !result.stopped {
+		result.gatewayTrace = f.gatewayTrace.then(next.gatewayTrace)
+	}
+
+	return result
+}
+
+// Two alternatives suffice: any subsequent workflow differs from at least
+// one of them. Joining branches alone is not evidence of a sequence.
+type gatewayTrace struct {
+	first, second *types.TypeName
+	conflict      bool
+}
+
+func (f gatewayTrace) then(next gatewayTrace) gatewayTrace {
 	if f.first == nil {
+		return next
+	}
+
+	if next.first == nil {
+		return f
+	}
+
+	switch {
+	case f.first != next.first:
+		return gatewayTrace{first: f.first, second: next.first, conflict: true}
+	case f.second != nil:
+		return gatewayTrace{first: f.second, second: next.first, conflict: true}
+	case next.second != nil:
+		return gatewayTrace{first: f.first, second: next.second, conflict: true}
+	}
+
+	return f
+}
+
+func (f gatewayTrace) join(other gatewayTrace) gatewayTrace {
+	if f.first == nil || other.conflict {
 		return other
 	}
 
