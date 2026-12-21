@@ -39,6 +39,7 @@ func (*MultiTierArchitecturePlugin) BuildAnalyzers() ([]*analysis.Analyzer, erro
 		NewRepositoryStructure,
 		NewDependencyResolution,
 		NewDependencyEncapsulation,
+		NewDependencyBundle,
 		NewRequestContext,
 		NewTransportIsolation,
 		NewStorageIsolation,

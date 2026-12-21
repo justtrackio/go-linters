@@ -154,6 +154,13 @@ Do not return a repository or client from a public method on `Service`, or a ser
 For example, expose `Cancel(ctx, id)` instead of `Repository() orders.Repository`. Callers need the operation, not access to the store.
 This check applies to results, not parameters. Constructors can return the dependencies they build.
 
+`dependencybundle` checks gateways, consumers, subscribers, workflows and services.
+Give each component its dependencies directly. Do not retain a collection such as `repositories.Set`, pass it to a constructor
+or resolve it in a provider just to extract one field. Call `orders.Provide` instead of `repositories.Provide` if you need only orders.
+This also applies to nested collections and a component's own `Dependencies` struct.
+The rule looks for typed dependencies inside data-only structs. It leaves configuration, infrastructure-only groups,
+transaction callback parameters and standalone type declarations alone.
+
 `dependencyresolution` checks registered HTTP handlers, workflow `Execute` methods, service operations and message processing.
 Resolve dependencies at startup. For example, call `inventory.Provide` in `NewCancelOrder`, then call `w.inventory.Release` in `Execute`.
 The check follows statically resolved helpers to Gosoline's `appctx.Get` and `appctx.Provide` and recognizes constructors by their result types.

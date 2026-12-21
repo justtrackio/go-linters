@@ -103,7 +103,7 @@ linters:
 		for _, rule := range []string{
 			"layerlayout", "layerimports", "layeraccess", "gatewaycomposition", "consumercomposition",
 			"workflowstructure", "workflowcomposition", "workflowstate", "servicestructure",
-			"repositorystructure", "dependencyresolution", "dependencyencapsulation",
+			"repositorystructure", "dependencyresolution", "dependencyencapsulation", "dependencybundle",
 			"requestcontext", "transportisolation", "storageisolation", "layertestisolation",
 		} {
 			matches := func(issue bundleLintIssue) bool {

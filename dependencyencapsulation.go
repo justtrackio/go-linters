@@ -47,11 +47,9 @@ func (*DependencyEncapsulationPlugin) run(pass *analysis.Pass) (any, error) {
 	}
 
 	check := dependencyFields{
-		pass:      pass,
-		prefix:    prefix,
-		workflow:  workflows != nil,
-		layers:    make(map[*types.Package]string),
-		consumers: make(map[*types.Var]*types.TypeName),
+		dependencyTypes: dependencyTypes{pass: pass, prefix: prefix, layers: make(map[*types.Package]string)},
+		workflow:        workflows != nil,
+		consumers:       make(map[*types.Var]*types.TypeName),
 	}
 
 	excluded := make(map[*token.File]bool)
@@ -78,11 +76,64 @@ func (*DependencyEncapsulationPlugin) run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
+type dependencyTypes struct {
+	pass   *analysis.Pass
+	prefix string
+	layers map[*types.Package]string
+}
+
+func (d *dependencyTypes) layer(pkg *types.Package) string {
+	if pkg == nil {
+		return ""
+	}
+
+	layer, known := d.layers[pkg]
+	if !known {
+		if !mockPackage(strings.TrimPrefix(pkg.Path(), d.prefix)) {
+			layer = layerOfPackage(d.pass, pkg)
+		}
+
+		d.layers[pkg] = layer
+	}
+
+	return layer
+}
+
+func (d *dependencyTypes) classify(obj *types.TypeName, serviceInterfaces bool) string {
+	if obj == nil {
+		return ""
+	}
+
+	layer := d.layer(obj.Pkg())
+	switch typ := obj.Type().Underlying().(type) {
+	case *types.Interface:
+		if !typ.Empty() && (layer == "repositories" || layer == "clients" || layer == "services" && serviceInterfaces) {
+			return layer
+		}
+	case *types.Struct:
+		if adapterDependency(layer, obj) {
+			return layer
+		}
+
+		if layer == "services" && obj.Name() == "Service" && strings.HasPrefix(strings.TrimPrefix(obj.Pkg().Path(), d.prefix), "services/") {
+			return layer
+		}
+
+		if layer == "workflows" && obj.Exported() {
+			for method := range obj.Type().(*types.Named).Methods() {
+				if method.Name() == "Execute" {
+					return layer
+				}
+			}
+		}
+	}
+
+	return ""
+}
+
 type dependencyFields struct {
-	pass      *analysis.Pass
-	prefix    string
+	dependencyTypes
 	workflow  bool
-	layers    map[*types.Package]string
 	consumers map[*types.Var]*types.TypeName
 }
 
@@ -141,45 +192,7 @@ func mockPackage(path string) bool {
 }
 
 func (d *dependencyFields) dependency(obj *types.TypeName) string {
-	if obj == nil || obj.Pkg() == nil {
-		return ""
-	}
-
-	pkg := obj.Pkg()
-
-	layer, known := d.layers[pkg]
-	if !known {
-		if !mockPackage(strings.TrimPrefix(pkg.Path(), d.prefix)) {
-			layer = layerOfPackage(d.pass, pkg)
-		}
-
-		d.layers[pkg] = layer
-	}
-
-	switch typ := obj.Type().Underlying().(type) {
-	case *types.Interface:
-		if !typ.Empty() && (layer == "repositories" || layer == "clients" || layer == "services" && d.workflow) {
-			return layer
-		}
-	case *types.Struct:
-		if adapterDependency(layer, obj) {
-			return layer
-		}
-
-		if layer == "services" && obj.Name() == "Service" && strings.HasPrefix(strings.TrimPrefix(pkg.Path(), d.prefix), "services/") {
-			return layer
-		}
-
-		if layer == "workflows" && obj.Exported() {
-			for method := range obj.Type().(*types.Named).Methods() {
-				if method.Name() == "Execute" {
-					return layer
-				}
-			}
-		}
-	}
-
-	return ""
+	return d.classify(obj, d.workflow)
 }
 
 // A consumer-owned interface alone says nothing about which layer implements it.
