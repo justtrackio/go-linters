@@ -103,4 +103,8 @@ func (w *Cancel) Execute() {
 	w.batch[1].count++ // want "workflow Cancel writes receiver field count"
 	w.refs[0].calls++
 	w.buffer[0]++
+	*w.dependency = dependency{}
+	alias := w
+	*alias = Cancel{} // want "workflow Cancel overwrites its receiver"
+	*w = Cancel{}     // want "workflow Cancel overwrites its receiver"
 }

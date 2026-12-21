@@ -89,6 +89,12 @@ func (w *workflowWrites) check(body *ast.BlockStmt, receiver *types.Var) {
 	}
 
 	write := func(expr ast.Expr) {
+		if ptr, ok := ast.Unparen(expr).(*ast.StarExpr); ok && isReceiver(ptr.X) {
+			w.pass.Reportf(ptr.Pos(), "workflow %s overwrites its receiver during Execute; keep invocation state local", owner.Name())
+
+			return
+		}
+
 		var field *ast.Ident
 
 		// Follow both explicit and promoted fields through inline storage.
