@@ -88,6 +88,14 @@ func (w *workflowWrites) check(body *ast.BlockStmt, receiver *types.Var) {
 		return ok && id.Pos() < aliases[info.Uses[id]]
 	}
 
+	unbind := func(targets ...ast.Expr) {
+		for _, target := range targets {
+			if id, ok := ast.Unparen(target).(*ast.Ident); ok {
+				delete(aliases, info.ObjectOf(id))
+			}
+		}
+	}
+
 	write := func(expr ast.Expr) {
 		if ptr, ok := ast.Unparen(expr).(*ast.StarExpr); ok && isReceiver(ptr.X) {
 			w.pass.Reportf(ptr.Pos(), "workflow %s overwrites its receiver during Execute; keep invocation state local", owner.Name())
@@ -175,11 +183,7 @@ func (w *workflowWrites) check(body *ast.BlockStmt, receiver *types.Var) {
 				}
 			}
 
-			for _, lhs := range stmt.Lhs {
-				if id, ok := ast.Unparen(lhs).(*ast.Ident); ok {
-					delete(aliases, info.ObjectOf(id))
-				}
-			}
+			unbind(stmt.Lhs...)
 
 			for _, obj := range bound {
 				aliases[obj] = w.pass.Pkg.Scope().Innermost(stmt.Pos()).End()
@@ -195,8 +199,20 @@ func (w *workflowWrites) check(body *ast.BlockStmt, receiver *types.Var) {
 		case *ast.IncDecStmt:
 			write(stmt.X)
 		case *ast.RangeStmt:
-			write(stmt.Key)
-			write(stmt.Value)
+			// The range source and both targets use the pre-iteration bindings.
+			ast.Inspect(stmt.X, visit)
+
+			for _, target := range []ast.Expr{stmt.Key, stmt.Value} {
+				if target != nil {
+					write(target)
+					ast.Inspect(target, visit)
+				}
+			}
+
+			unbind(stmt.Key, stmt.Value)
+			ast.Inspect(stmt.Body, visit)
+
+			return false
 		case *ast.FuncLit:
 			return false // Passing a callback is not a call.
 		case *ast.CallExpr:

@@ -37,6 +37,15 @@ func (w *Create) Execute(n int) {
 	alias.count++
 	alias.initialize()
 
+	for _, current = range current.replacements() {
+		current.count++
+	}
+
+	key := w
+	for key = range map[*Create]bool{new(Create): true} {
+		key.count++
+	}
+
 	target := &Create{}
 	if n > 0 {
 		target = w
@@ -55,6 +64,11 @@ func (w *Create) Execute(n int) {
 	_ = w.initialize
 	_ = func() { w.count++ }
 	func() { w.count++ }() // want "workflow Create writes receiver field count"
+}
+
+func (w *Create) replacements() []*Create {
+	w.count++ // want "workflow Create writes receiver field count"
+	return []*Create{new(Create)}
 }
 
 func (w *Create) prepare() {
