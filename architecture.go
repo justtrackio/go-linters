@@ -95,3 +95,34 @@ func isContext(t types.Type) bool {
 
 	return ok && named.Obj().Name() == "Context" && named.Obj().Pkg() != nil && named.Obj().Pkg().Path() == "context"
 }
+
+// Match the adapter itself, not unrelated values such as client options.
+func adapterDependency(layer string, obj *types.TypeName) bool {
+	var name string
+	switch layer {
+	case "clients":
+		name = "Client"
+	case "repositories":
+		name = "Repository"
+	default:
+		return false
+	}
+
+	if obj.Name() == name {
+		return true
+	}
+
+	contract, _ := obj.Pkg().Scope().Lookup(name).(*types.TypeName)
+	if contract == nil {
+		return false
+	}
+
+	iface, ok := contract.Type().Underlying().(*types.Interface)
+
+	implementation := obj.Type()
+	if !types.IsInterface(implementation) {
+		implementation = types.NewPointer(implementation)
+	}
+
+	return ok && !iface.Empty() && types.Implements(implementation, iface)
+}

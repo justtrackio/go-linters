@@ -10,6 +10,7 @@ type Service struct{}
 
 func New() (*Service, error) { // want New:"orders.New"
 	stock.New()
+	catalog.New()
 	return &Service{}, nil
 }
 
@@ -21,6 +22,9 @@ func ForRequest() Service { return NewFromConfig() } // want ForRequest:"orders.
 
 func (*Service) Load(ctx context.Context) {
 	catalog.Lookup(ctx) // want "Load resolves a dependency through Lookup .*appctx.Provide"
+	catalog.New()       // want "Load resolves a dependency through New .*catalog.New"
+	stock.NewExtended() // want "Load resolves a dependency through NewExtended .*stock.NewExtended"
+	catalog.NewOptions()
 }
 
 func NewID() int { return 1 }

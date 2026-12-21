@@ -118,21 +118,8 @@ func (d *dependencyFields) dependency(obj *types.TypeName) bool {
 	case *types.Interface:
 		return !typ.Empty() && (layer == "repositories" || layer == "clients" || layer == "services" && d.workflow)
 	case *types.Struct:
-		if layer == "clients" && obj.Name() == "Client" {
-			return true
-		}
-
 		if layer == "repositories" || layer == "clients" {
-			name := "Repository"
-			if layer == "clients" {
-				name = "Client"
-			}
-
-			if contract, ok := pkg.Scope().Lookup(name).(*types.TypeName); ok {
-				iface, ok := contract.Type().Underlying().(*types.Interface)
-
-				return ok && !iface.Empty() && types.Implements(types.NewPointer(obj.Type()), iface)
-			}
+			return adapterDependency(layer, obj)
 		}
 
 		if layer == "services" {

@@ -165,7 +165,7 @@ func (*DependencyResolutionPlugin) entry(fn *types.Func, layer string, service *
 }
 
 func (*DependencyResolutionPlugin) constructor(pass *analysis.Pass, fn *types.Func, layer string, service *types.TypeName, workflows map[*types.TypeName]*ast.TypeSpec) bool {
-	if service == nil && workflows == nil && layer != "repositories" {
+	if service == nil && workflows == nil && layer != "repositories" && layer != "clients" {
 		return false
 	}
 
@@ -190,8 +190,7 @@ func (*DependencyResolutionPlugin) constructor(pass *analysis.Pass, fn *types.Fu
 	}
 
 	result := namedTypeObject(sig.Results().At(0).Type())
-	return result != nil && (result == service ||
-		layer == "repositories" && result.Pkg() == fn.Pkg() && result.Name() == "Repository")
+	return result != nil && result.Pkg() == fn.Pkg() && (result == service || adapterDependency(layer, result))
 }
 
 func (*DependencyResolutionPlugin) anchor(pass *analysis.Pass, prefix string, fn *types.Func) string {

@@ -146,6 +146,7 @@ Configuration, model values and response fields can remain public.
 `dependencyresolution` checks registered HTTP handlers, workflow `Execute` methods, service operations and message processing.
 Resolve dependencies at startup. For example, call `inventory.Provide` in `NewCancelOrder`, then call `w.inventory.Release` in `Execute`.
 The check follows statically resolved helpers to Gosoline's `appctx.Get` and `appctx.Provide` and recognizes constructors by their result types.
+For example, construct a client or a concrete implementation of `Repository` in the service constructor, not on each call. `NewOptions` returning configuration is fine.
 Handler factories, workflow and service constructors, model creation and calls to injected dependencies are allowed.
 
 ## Request context
