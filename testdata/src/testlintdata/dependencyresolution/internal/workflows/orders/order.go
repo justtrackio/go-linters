@@ -9,7 +9,7 @@ import (
 	registry "github.com/justtrackio/gosoline/pkg/appctx"
 )
 
-type Submit struct{ service *orders.Service }
+type Submit struct{ service *orders.Service } // want Submit:"workflow"
 
 func NewSubmit() Submit { // want NewSubmit:"orders.NewSubmit"
 	service, _ := orders.New()
@@ -41,7 +41,7 @@ type Reader interface {
 	Load(context.Context)
 }
 
-type Fetch struct{ reader Reader }
+type Fetch struct{ reader Reader } // want Fetch:"workflow"
 
 func (f Fetch) Execute(ctx context.Context) {
 	appctx.Get()
@@ -60,3 +60,7 @@ type Executor interface {
 func NewFetch() Executor { return &Fetch{} } // want NewFetch:"orders.NewFetch"
 
 func NewID() int { return 1 }
+
+type Ping struct{}
+
+func (Ping) Execute(context.Context) {}

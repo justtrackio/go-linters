@@ -6,7 +6,7 @@ import (
 	"testlintdata/dependencyresolution/internal/repositories/stock"
 )
 
-type Service struct{}
+type Service struct{ stock stock.Repository } // want Service:"service"
 
 func New() (*Service, error) { // want New:"orders.New"
 	stock.New()

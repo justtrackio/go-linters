@@ -150,23 +150,10 @@ func (*WorkflowCompositionPlugin) checkBodies(info *types.Info, bodies []*ast.Bl
 
 		var last token.Pos
 		for node := range ast.Preorder(body) {
-			var target *types.TypeName
+			target := constructedType(info, node)
 			var referenced *types.Func
 
 			switch expr := node.(type) {
-			case *ast.ValueSpec:
-				// A zero-valued struct constructs a workflow; a nil pointer does not.
-				if expr.Type != nil && len(expr.Values) == 0 {
-					if named, ok := types.Unalias(info.TypeOf(expr.Type)).(*types.Named); ok {
-						target = named.Obj()
-					}
-				}
-			case *ast.CompositeLit:
-				target = namedTypeObject(info.TypeOf(expr))
-			case *ast.CallExpr:
-				if id, ok := ast.Unparen(expr.Fun).(*ast.Ident); ok && info.Uses[id] == types.Universe.Lookup("new") {
-					target = namedTypeObject(info.TypeOf(expr))
-				}
 			case *ast.SelectorExpr:
 				// Check the selection itself: a method may be passed as a callback.
 				referenced, _ = info.Uses[expr.Sel].(*types.Func)
@@ -192,4 +179,25 @@ func (*WorkflowCompositionPlugin) checkBodies(info *types.Info, bodies []*ast.Bl
 			}
 		}
 	}
+}
+
+func constructedType(info *types.Info, node ast.Node) *types.TypeName {
+	switch expr := node.(type) {
+	case *ast.ValueSpec:
+		// A zero-valued struct constructs a component; a nil pointer does not.
+		if expr.Type != nil && len(expr.Values) == 0 {
+			if named, ok := types.Unalias(info.TypeOf(expr.Type)).(*types.Named); ok {
+				return named.Obj()
+			}
+		}
+	case *ast.CompositeLit:
+		return namedTypeObject(info.TypeOf(expr))
+	case *ast.CallExpr:
+		// new(value) takes the address of an existing value, unlike new(Type).
+		if id, ok := ast.Unparen(expr.Fun).(*ast.Ident); ok && info.Uses[id] == types.Universe.Lookup("new") && info.Types[expr.Args[0]].IsType() {
+			return namedTypeObject(info.TypeOf(expr))
+		}
+	}
+
+	return nil
 }

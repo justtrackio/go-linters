@@ -27,7 +27,7 @@ type resolutionCall struct {
 	pos    token.Pos
 }
 
-// DependencyResolutionPlugin keeps dependency lookup out of runtime entry points.
+// DependencyResolutionPlugin checks dependency construction and runtime lookup.
 type DependencyResolutionPlugin struct{}
 
 func NewDependencyResolution(_ any) (register.LinterPlugin, error) {
@@ -41,13 +41,15 @@ func (*DependencyResolutionPlugin) GetLoadMode() string {
 func (p *DependencyResolutionPlugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
 	return []*analysis.Analyzer{{
 		Name:      "dependencyresolution",
-		Doc:       "reports handlers, workflows, services and message callbacks resolving dependencies at runtime",
+		Doc:       "reports constructor bypasses and dependencies resolved during request or message processing",
 		Run:       p.run,
 		FactTypes: []analysis.Fact{new(resolutionFact)},
 	}}, nil
 }
 
 func (p *DependencyResolutionPlugin) run(pass *analysis.Pass) (any, error) {
+	p.checkConstruction(pass)
+
 	prefix, path := internalPackage(pass)
 
 	layer, _, _ := strings.Cut(path, "/")
@@ -57,6 +59,19 @@ func (p *DependencyResolutionPlugin) run(pass *analysis.Pass) (any, error) {
 
 	workflows := workflowTypes(pass)
 	service, _ := serviceDeclaration(pass)
+
+	// Only the defining package knows which production types are components.
+	mark := func(obj *types.TypeName, role string) {
+		if obj != nil && obj.Type().Underlying().(*types.Struct).NumFields() != 0 {
+			pass.ExportObjectFact(obj, &resolutionFact{Prefix: prefix, Anchor: role})
+		}
+	}
+	mark(service, "service")
+
+	for workflow := range workflows {
+		mark(workflow, "workflow")
+	}
+
 	entries := make(map[*types.Func]string)
 	callers := make(map[*types.Func][]resolutionCall)
 	anchors := make(map[*types.Func]string)
@@ -141,6 +156,40 @@ func (p *DependencyResolutionPlugin) run(pass *analysis.Pass) (any, error) {
 	}
 
 	return nil, nil
+}
+
+// Setup code, including cmd, must use the owning package's constructors too.
+func (*DependencyResolutionPlugin) checkConstruction(pass *analysis.Pass) {
+	prefix := moduleInternalPrefix(pass)
+	components := make(map[*types.TypeName]string)
+
+	for _, entry := range pass.AllObjectFacts() {
+		obj, ok := entry.Object.(*types.TypeName)
+		if !ok || obj.Pkg() == pass.Pkg {
+			continue
+		}
+
+		if fact := entry.Fact.(*resolutionFact); fact.Prefix == prefix {
+			components[obj] = fact.Anchor
+		}
+	}
+
+	if len(components) == 0 {
+		return
+	}
+
+	for _, file := range pass.Files {
+		if !productionFile(pass, file) {
+			continue
+		}
+
+		for node := range ast.Preorder(file) {
+			obj := constructedType(pass.TypesInfo, node)
+			if role := components[obj]; role != "" {
+				pass.Reportf(node.Pos(), "do not construct %s %s.%s directly; use its constructor or provider during setup", role, obj.Pkg().Name(), obj.Name())
+			}
+		}
+	}
 }
 
 func (*DependencyResolutionPlugin) entry(fn *types.Func, layer string, service *types.TypeName, workflows map[*types.TypeName]*ast.TypeSpec) string {

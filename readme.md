@@ -174,6 +174,11 @@ The check follows statically resolved helpers to Gosoline's `appctx.Get` and `ap
 For example, construct a client or a concrete implementation of `Repository` in the service constructor, not on each call. `NewOptions` returning configuration is fine.
 Handler factories, workflow and service constructors, model creation and calls to injected dependencies are allowed.
 
+During setup, use the owning package's constructor or provider instead of `&orders.Cancel{}`, `new(inventory.Service)`
+or `var cancel orders.Cancel`. These forms can leave dependencies uninitialized. This applies outside the declaring
+package, including `cmd`, to workflows and primary services with at least one field. Nil pointer declarations,
+zero-field components, model values, tests and generated code are unaffected.
+
 ## Request context
 
 `requestcontext` checks arguments passed to `context.Context` parameters in recognized layers.

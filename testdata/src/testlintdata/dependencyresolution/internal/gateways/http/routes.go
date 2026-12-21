@@ -19,6 +19,7 @@ type handler struct {
 func factory() func() *handler {
 	return func() *handler {
 		submit := orders.NewSubmit()
+		_ = &orders.Submit{} // want "do not construct workflow orders.Submit directly"
 		return &handler{
 			create: bind(func(ctx context.Context, _ *int) error {
 				orders.NewFetch() // want "HTTP handler resolves a dependency through NewFetch .*orders.NewFetch"
