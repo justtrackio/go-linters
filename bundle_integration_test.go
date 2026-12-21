@@ -100,7 +100,11 @@ linters:
 		require.Equal(t, 1, result.exitCode, "stdout:\n%s\nstderr:\n%s", result.stdout, result.stderr)
 
 		findings := decodeBundleIssues(t, result)
-		for _, rule := range []string{"layerlayout", "layerimports", "workflowstructure", "workflowcomposition", "servicestructure", "dependencyresolution", "transportisolation"} {
+		for _, rule := range []string{
+			"layerlayout", "layerimports", "gatewaycomposition", "workflowstructure", "workflowcomposition",
+			"servicestructure", "repositorystructure", "dependencyresolution", "transportisolation",
+			"storageisolation", "layertestisolation",
+		} {
 			matches := func(issue bundleLintIssue) bool {
 				return strings.HasPrefix(issue.Text, rule+": ")
 			}

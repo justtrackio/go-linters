@@ -29,11 +29,15 @@ func (*MultiTierArchitecturePlugin) BuildAnalyzers() ([]*analysis.Analyzer, erro
 	return buildAnalyzerGroup(
 		NewLayerLayout,
 		NewLayerImports,
+		NewGatewayComposition,
 		NewWorkflowStructure,
 		NewWorkflowComposition,
 		NewServiceStructure,
+		NewRepositoryStructure,
 		NewDependencyResolution,
 		NewTransportIsolation,
+		NewStorageIsolation,
+		NewLayerTestIsolation,
 	)
 }
 

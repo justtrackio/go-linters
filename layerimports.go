@@ -95,7 +95,7 @@ func (p *LayerImportsPlugin) run(pass *analysis.Pass) (any, error) {
 			}
 
 			to, _, _ := strings.Cut(target, "/")
-			if _, recognized := layerImports[to]; !recognized || slices.Contains(allowed, to) || !p.inModule(pass.Module, target) {
+			if _, recognized := layerImports[to]; !recognized || slices.Contains(allowed, to) || !inModule(pass.Module, target) {
 				continue
 			}
 
@@ -107,8 +107,8 @@ func (p *LayerImportsPlugin) run(pass *analysis.Pass) (any, error) {
 }
 
 // A nested or replaced module can share our import prefix. Only check the
-// filesystem for otherwise forbidden edges, not for every package dependency.
-func (*LayerImportsPlugin) inModule(module *analysis.Module, target string) bool {
+// filesystem after finding a candidate package under internal/.
+func inModule(module *analysis.Module, target string) bool {
 	if module == nil || module.Dir == "" {
 		return true // GOPATH
 	}

@@ -1,0 +1,398 @@
+package linters
+
+import (
+	"go/ast"
+	"go/types"
+	"strings"
+
+	"github.com/golangci/plugin-module-register/register"
+	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/cfg"
+)
+
+func init() {
+	register.Plugin("gatewaycomposition", NewGatewayComposition)
+}
+
+// GatewayCompositionPlugin keeps business sequencing out of HTTP handlers.
+type GatewayCompositionPlugin struct{}
+
+func NewGatewayComposition(_ any) (register.LinterPlugin, error) {
+	return &GatewayCompositionPlugin{}, nil
+}
+
+func (*GatewayCompositionPlugin) GetLoadMode() string {
+	return register.LoadModeTypesInfo
+}
+
+func (p *GatewayCompositionPlugin) BuildAnalyzers() ([]*analysis.Analyzer, error) {
+	return []*analysis.Analyzer{{
+		Name: "gatewaycomposition",
+		Doc:  "reports HTTP handlers that sequence distinct workflows",
+		Run:  p.run,
+	}}, nil
+}
+
+func (*GatewayCompositionPlugin) run(pass *analysis.Pass) (any, error) {
+	prefix, path := internalPackage(pass)
+	if layer, _, _ := strings.Cut(path, "/"); layer != "gateways" {
+		return nil, nil
+	}
+
+	g := gatewayRoutes{
+		pass: pass, prefix: prefix,
+		bodies: make(map[*types.Func]*ast.BlockStmt),
+		values: make(map[*types.Var]ast.Expr),
+		flows:  make(map[gatewayCall]gatewayFlow),
+		local:  make(map[*types.Package]bool),
+	}
+	var handlers []ast.Expr
+
+	for _, file := range pass.Files {
+		if !productionFile(pass, file) {
+			continue
+		}
+
+		for node := range ast.Preorder(file) {
+			switch n := node.(type) {
+			case *ast.FuncDecl:
+				g.bodies[pass.TypesInfo.Defs[n.Name].(*types.Func)] = n.Body
+			case *ast.KeyValueExpr:
+				g.record(n.Key, n.Value)
+			case *ast.AssignStmt:
+				if len(n.Lhs) == len(n.Rhs) {
+					for i, lhs := range n.Lhs {
+						g.record(lhs, n.Rhs[i])
+					}
+				}
+			case *ast.ValueSpec:
+				if len(n.Names) == len(n.Values) {
+					for i, name := range n.Names {
+						g.record(name, n.Values[i])
+					}
+				}
+			case *ast.CallExpr:
+				if g.route(n) {
+					handlers = append(handlers, n.Args[len(n.Args)-1])
+				}
+			}
+		}
+	}
+
+	for _, handler := range handlers {
+		if flow := g.handler(handler, gatewayFlow{}); flow.conflict {
+			first, second := flow.first.Name(), flow.second.Name()
+			if first == second {
+				first = strings.TrimPrefix(flow.first.Pkg().Path(), prefix) + "." + first
+				second = strings.TrimPrefix(flow.second.Pkg().Path(), prefix) + "." + second
+			}
+
+			pass.Reportf(handler.Pos(), "HTTP handler sequences workflows %s and %s; move the sequence into one workflow", first, second)
+		}
+	}
+
+	return nil, nil
+}
+
+const gatewayGinPackage = "github.com/gin-gonic/gin"
+
+// A helper reached after a workflow must also be checked on paths that
+// never return to its caller, including panic and recursive branches.
+type gatewayCall struct {
+	body *ast.BlockStmt
+	in   gatewayFlow
+}
+
+type gatewayRoutes struct {
+	pass   *analysis.Pass
+	prefix string
+	bodies map[*types.Func]*ast.BlockStmt
+	values map[*types.Var]ast.Expr
+	flows  map[gatewayCall]gatewayFlow
+	local  map[*types.Package]bool
+}
+
+func (g *gatewayRoutes) route(call *ast.CallExpr) bool {
+	fn := calledFunc(g.pass, call.Fun)
+	if fn == nil || fn.Signature().Recv() == nil || call.Ellipsis.IsValid() {
+		return false
+	}
+
+	// The last handler is the endpoint; preceding handlers are middleware.
+	if len(call.Args) < fn.Signature().Params().Len() {
+		return false
+	}
+
+	if isRouteMethod(fn) {
+		return fn.Name() != "HandleWith" // its callback contains the registrations
+	}
+
+	if fn.Pkg() == nil || fn.Pkg().Path() != gatewayGinPackage {
+		return false
+	}
+
+	router := namedTypeObject(fn.Signature().Recv().Type())
+	if router == nil || (router.Name() != "RouterGroup" && router.Name() != "Engine" && router.Name() != "IRoutes" && router.Name() != "IRouter") {
+		return false
+	}
+
+	switch fn.Name() {
+	case "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "Any", "Match", "Handle":
+		return true
+	}
+
+	return false
+}
+
+// Only follow a single initializer. A field's identity, not its spelling,
+// connects a handler factory to the registration in another function.
+func (g *gatewayRoutes) record(lhs, rhs ast.Expr) {
+	v := g.variable(lhs)
+	if v == nil {
+		return
+	}
+
+	if _, ok := v.Type().Underlying().(*types.Signature); !ok {
+		return
+	}
+
+	if _, exists := g.values[v]; exists {
+		rhs = nil
+	}
+
+	g.values[v] = rhs
+}
+
+func (g *gatewayRoutes) variable(expr ast.Expr) *types.Var {
+	var id *ast.Ident
+	switch e := ast.Unparen(expr).(type) {
+	case *ast.Ident:
+		id = e
+	case *ast.SelectorExpr:
+		id = e.Sel
+	default:
+		return nil
+	}
+
+	v, _ := g.pass.TypesInfo.ObjectOf(id).(*types.Var)
+	return v
+}
+
+func (g *gatewayRoutes) handler(expr ast.Expr, in gatewayFlow) gatewayFlow {
+	seen := make(map[ast.Expr]bool)
+	for expr != nil && !seen[expr] {
+		seen[expr] = true
+		switch e := ast.Unparen(expr).(type) {
+		case *ast.FuncLit:
+			return g.analyze(e.Body, in)
+		case *ast.CallExpr:
+			fn := calledFunc(g.pass, e.Fun)
+			switch {
+			case g.pass.TypesInfo.Types[e.Fun].IsType():
+				expr = e.Args[0] // explicit conversion to a handler type
+			case packageFunctionIs(fn, httpServerPackage, "Bind"), packageFunctionIs(fn, authzHTTPPackage, "Exempt"):
+				expr = e.Args[0]
+			case packageFunctionIs(fn, "github.com/gosoline-project/authz", "Decorate"):
+				expr = e.Args[len(e.Args)-1]
+			default:
+				expr = g.binderCallback(fn, e)
+			}
+		default:
+			if fn := calledFunc(g.pass, expr); fn != nil {
+				return g.function(fn, in)
+			}
+
+			expr = g.values[g.variable(expr)]
+		}
+	}
+
+	return in
+}
+
+func (g *gatewayRoutes) binderCallback(fn *types.Func, call *ast.CallExpr) ast.Expr {
+	if fn == nil || fn.Pkg() != g.pass.Pkg {
+		return nil
+	}
+
+	result := namedTypeObject(g.pass.TypesInfo.TypeOf(call))
+	if result == nil || result.Name() != "HandlerFunc" || result.Pkg().Path() != gatewayGinPackage {
+		return nil
+	}
+
+	var callback ast.Expr
+	for _, arg := range call.Args {
+		if _, ok := g.pass.TypesInfo.TypeOf(arg).Underlying().(*types.Signature); ok {
+			if callback != nil {
+				return nil
+			}
+
+			callback = arg
+		}
+	}
+
+	if callback == nil {
+		// A factory can return the endpoint itself instead of wrapping a callback.
+		if body := g.bodies[fn.Origin()]; body != nil && len(body.List) > 0 {
+			if ret, ok := body.List[len(body.List)-1].(*ast.ReturnStmt); ok && len(ret.Results) == 1 {
+				return ret.Results[0]
+			}
+		}
+	}
+
+	return callback
+}
+
+func (g *gatewayRoutes) analyze(body *ast.BlockStmt, in gatewayFlow) gatewayFlow {
+	if body == nil {
+		return in
+	}
+
+	key := gatewayCall{body, in}
+	if flow, known := g.flows[key]; known {
+		return flow
+	}
+
+	result := gatewayFlow{stopped: true}
+	g.flows[key] = result // stop recursion only when the incoming state repeats
+	graph := cfg.New(body, func(call *ast.CallExpr) bool {
+		id, ok := ast.Unparen(call.Fun).(*ast.Ident)
+		return !ok || g.pass.TypesInfo.Uses[id] != types.Universe.Lookup("panic")
+	})
+	seen := make(map[*cfg.Block]gatewayFlow)
+	var visit func(*cfg.Block, gatewayFlow)
+	visit = func(block *cfg.Block, flow gatewayFlow) {
+		prev, visited := seen[block]
+		flow = prev.join(flow)
+
+		if result.conflict || visited && prev == flow {
+			return
+		}
+
+		seen[block] = flow
+
+		for _, node := range block.Nodes {
+			// Arguments and receivers of a go statement are evaluated here;
+			// the goroutine itself does not run on the handler's path.
+			var async *ast.CallExpr
+			if stmt, ok := node.(*ast.GoStmt); ok {
+				async = stmt.Call
+			}
+
+			// Evaluate arguments before entering the called helper.
+			var visitExpr func(ast.Node) bool
+			visitExpr = func(n ast.Node) bool {
+				if flow.conflict || flow.stopped {
+					return false
+				}
+
+				switch e := n.(type) {
+				case *ast.FuncLit:
+					return false
+				case *ast.CallExpr:
+					ast.Inspect(e.Fun, visitExpr)
+					for _, arg := range e.Args {
+						ast.Inspect(arg, visitExpr)
+					}
+
+					if e != async && !flow.conflict && !flow.stopped {
+						flow = g.handler(e.Fun, flow)
+					}
+
+					return false
+				}
+
+				return true
+			}
+			ast.Inspect(node, visitExpr)
+
+			if flow.conflict {
+				result = flow
+				return
+			}
+
+			if flow.stopped {
+				return
+			}
+		}
+
+		if block.Return() != nil {
+			result = result.join(flow)
+		}
+
+		for _, next := range block.Succs {
+			visit(next, flow)
+		}
+	}
+
+	visit(graph.Blocks[0], in)
+	g.flows[key] = result
+
+	return result
+}
+
+func (g *gatewayRoutes) function(fn *types.Func, in gatewayFlow) gatewayFlow {
+	if fn.Pkg() == g.pass.Pkg {
+		return g.analyze(g.bodies[fn.Origin()], in)
+	}
+
+	if fn.Name() != "Execute" || fn.Signature().Recv() == nil {
+		return in
+	}
+
+	obj := namedTypeObject(fn.Signature().Recv().Type())
+	if obj == nil || !obj.Exported() {
+		return in
+	}
+
+	target, local := strings.CutPrefix(obj.Pkg().Path(), g.prefix)
+	layer, _, _ := strings.Cut(target, "/")
+
+	if _, ok := obj.Type().Underlying().(*types.Struct); !ok || !local || layer != "workflows" {
+		return in
+	}
+
+	if _, known := g.local[obj.Pkg()]; !known {
+		g.local[obj.Pkg()] = inModule(g.pass.Module, target)
+	}
+
+	if !g.local[obj.Pkg()] {
+		return in
+	}
+
+	if in.first == nil {
+		return gatewayFlow{first: obj}
+	}
+
+	if in.first != obj {
+		return gatewayFlow{first: in.first, second: obj, conflict: true}
+	}
+
+	if in.second != nil {
+		return gatewayFlow{first: in.second, second: obj, conflict: true}
+	}
+
+	return in
+}
+
+// Two alternatives suffice: any subsequent workflow differs from at least
+// one of them. Joining branches alone is not evidence of a sequence.
+type gatewayFlow struct {
+	first, second *types.TypeName
+	conflict      bool
+	stopped       bool
+}
+
+func (f gatewayFlow) join(other gatewayFlow) gatewayFlow {
+	if f.first == nil {
+		return other
+	}
+
+	if f.second == nil {
+		f.second = other.first
+		if f.first == other.first {
+			f.second = other.second
+		}
+	}
+
+	return f
+}

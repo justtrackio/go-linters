@@ -61,8 +61,8 @@ New releases can introduce lint failures on unchanged branches.
 
 ## Internal package boundaries
 
-Enable `multi-tier-architecture` to run `layerlayout`, `layerimports`, `workflowstructure`, `workflowcomposition`, `servicestructure`, `dependencyresolution` and `transportisolation` together.
-All seven skip test and generated files. Enable individual rules instead if a module is still migrating.
+Enable `multi-tier-architecture` to run all the rules below, from `layerlayout` through `layertestisolation`.
+Enable individual rules instead if a module is still migrating. All skip generated code. Only `layertestisolation` checks tests.
 
 `layerimports` checks a direct import only when **both** packages belong to recognized layers under the same module's `internal/` directory.
 The first directory after `internal/` determines the layer. For example, `internal/model/api` belongs to `model`, but `internal/legacy/services` does not belong to `services`.
@@ -96,6 +96,16 @@ linters:
       justtrack: {type: module, original-url: github.com/justtrackio/go-linters}
       multi-tier-architecture: {type: module, original-url: github.com/justtrackio/go-linters}
 ```
+
+## Gateway composition
+
+`gatewaycomposition` reports a registered HTTP handler that runs two distinct workflows on the same execution path.
+For example, if a handler creates a customer and then starts a subscription, move both steps and the decision about what to do on failure into one workflow.
+Keep binding, authorization, validation and response mapping in the handler.
+
+The check follows concrete workflow `Execute` calls through local helpers in `internal/gateways`.
+It allows mutually exclusive dispatch, multiple routes on the same handler, repeated calls to the same workflow and endpoints without a workflow.
+It does not guess which implementation an interface selects.
 
 ## Workflow boundaries
 
@@ -131,6 +141,33 @@ Creating model values and using already injected services are fine. The analyzer
 Keep Gin and Gosoline HTTP server imports at the edge. Bind input there and pass `context.Context` and typed values into the workflow.
 The rule rejects references to `net/http`'s `Request`, `ResponseWriter`, `Handler` and `HandlerFunc`.
 HTTP status and method constants, headers and outbound clients are allowed.
+
+## Repository contracts and storage
+
+`repositorystructure` checks capability packages directly under `internal/repositories`.
+Declare `type Repository interface` in `repository.go`. Put the implementation in a separate file such as `mysql.go`.
+Additional interfaces are fine. The repository root and private infrastructure such as `internal/repositories/internal/mysqltx` do not need a contract.
+
+Keep database handles, transactions and query builders out of repository method signatures.
+For example, expose `Find(ctx, customerID)` rather than `Find(ctx, *sql.Tx, customerID)`.
+The implementation owns the query and the transaction.
+
+`storageisolation` checks for database operations outside repositories in the other recognized layers.
+It identifies database access by Go type and package (`database/sql` and Gosoline `sqlc` and `sqlr`), not by method names like `Get` or `Query` alone.
+Calling a repository, embedding `sqlr.Entity` in a model and checking `sqlr.ErrNotFound` are allowed.
+
+## Unit-test isolation
+
+`layertestisolation` checks imports of the module's own Mockery `mocks` packages in unit tests.
+Mock the layer the code talks to directly. A gateway test should exercise request and response handling without rebuilding the workflow's dependencies.
+
+| Unit test | Do not import mocks from |
+| --- | --- |
+| Gateway | Services, repositories, clients |
+| Workflow | Repositories, clients |
+| Service | Gateways, workflows |
+
+Using mocks is optional. Tests in `integration_test.go`, `*_integration_test.go` or files that require the `integration` build tag can exercise multiple layers.
 
 ## HTTP authorization
 
