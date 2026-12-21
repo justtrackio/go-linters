@@ -90,17 +90,41 @@ func (w *workflowWrites) check(body *ast.BlockStmt, receiver *types.Var) {
 
 	write := func(expr ast.Expr) {
 		field, _ := ast.Unparen(expr).(*ast.SelectorExpr)
-		if field == nil {
-			return
-		}
 
-		base := ast.Unparen(field.X)
-		if ptr, ok := base.(*ast.StarExpr); ok {
-			base = ptr.X
-		}
+		// Follow both explicit and promoted fields through inline storage.
+		// A pointer below the receiver leads to a different object.
+		for sel := field; sel != nil; sel, _ = ast.Unparen(sel.X).(*ast.SelectorExpr) {
+			selection := info.Selections[sel]
+			if selection == nil {
+				return
+			}
 
-		if isReceiver(base) && len(info.Selections[field].Index()) == 1 {
-			w.pass.Reportf(field.Sel.Pos(), "workflow %s writes receiver field %s during Execute; keep invocation state local", owner.Name(), field.Sel.Name)
+			base := ast.Unparen(sel.X)
+			if ptr, ok := base.(*ast.StarExpr); ok {
+				base = ptr.X
+			}
+
+			root := isReceiver(base)
+			t := selection.Recv()
+
+			if ptr, ok := types.Unalias(t).(*types.Pointer); ok && root {
+				t = ptr.Elem()
+			}
+
+			for _, index := range selection.Index() {
+				s, _ := t.Underlying().(*types.Struct)
+				if s == nil {
+					return
+				}
+
+				t = s.Field(index).Type()
+			}
+
+			if root {
+				w.pass.Reportf(field.Sel.Pos(), "workflow %s writes receiver field %s during Execute; keep invocation state local", owner.Name(), field.Sel.Name)
+
+				return
+			}
 		}
 	}
 

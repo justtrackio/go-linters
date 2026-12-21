@@ -78,3 +78,20 @@ func (w *Update[T]) Execute(value T) { w.set(value) }
 func (w *Update[T]) set(value T) {
 	w.value = value // want "workflow Update writes receiver field value"
 }
+
+type (
+	state      struct{ count int }
+	dependency struct{ calls int }
+)
+
+type Cancel struct {
+	state
+	*dependency
+}
+
+func (w *Cancel) Execute() {
+	w.count++         // want "workflow Cancel writes receiver field count"
+	w.state.count = 1 // want "workflow Cancel writes receiver field count"
+	w.calls++
+	w.dependency.calls++
+}
