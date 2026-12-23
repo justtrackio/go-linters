@@ -100,7 +100,7 @@ func (*MockeryTestPlugin) canBeDouble(named *types.Named) bool {
 	return false
 }
 
-const mockeryException = "; //nolint:justtrack (standalone: //nolint:mockerytest) is OK with an explicit reason for the handwritten mock"
+const mockeryException = "; //nolint:justtrack (standalone: //nolint:mockerytest) is ok if there is an explicit justified reason for the handwritten mock"
 
 func (p *MockeryTestPlugin) checkMockStruct(pass *analysis.Pass, spec *ast.TypeSpec) bool {
 	structure, ok := ast.Unparen(spec.Type).(*ast.StructType)

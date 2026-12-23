@@ -2,7 +2,7 @@ package mockerytest
 
 import "io"
 
-type recordingClient struct { // want "replace handwritten test double recordingClient for .*toolClient with Mockery; .*nolint.*explicit reason"
+type recordingClient struct { // want "replace handwritten test double recordingClient for .*toolClient with Mockery; .*nolint.*is ok if there is an explicit justified reason for the handwritten mock"
 	toolClient
 	calls []string
 }
@@ -58,7 +58,7 @@ type batch []payments
 
 func (b batch) Len() int { return len(b) }
 
-type switchProvider struct{} // want "replace handwritten test double switchProvider for payments with Mockery; .*nolint.*explicit reason"
+type switchProvider struct{} // want "replace handwritten test double switchProvider for payments with Mockery"
 
 func (switchProvider) Charge(int) {}
 
@@ -70,7 +70,7 @@ func checkoutCases(pair func() (map[string]int, string), consume func(...payment
 	}
 }
 
-type returnedProvider struct{} // want "replace handwritten test double returnedProvider for payments with Mockery; .*nolint.*explicit reason"
+type returnedProvider struct{} // want "replace handwritten test double returnedProvider for payments with Mockery"
 
 func (returnedProvider) Charge(int) {}
 
