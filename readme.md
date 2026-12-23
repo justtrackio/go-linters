@@ -154,18 +154,39 @@ verify that `mocks/` is beside the original interface.
 
 ## mockerytest
 
-Generate Testify mocks with Mockery instead of writing structs that embed or
-store `mock.Mock`. In Go tests, configure expectations with typed methods
-instead of string-based calls to Testify's `Mock.On`:
+Use Mockery when a test type stands in for a named production interface. For
+example, use a generated `Evaluator` instead of writing a wrapper that counts
+calls. This applies to spies, stubs and in-memory fakes regardless of their
+names. A matching method set alone is not enough: the test must actually use
+the type as that interface. The diagnostic points to the type declaration.
+
+If the test needs a handwritten implementation, explain why on the declaration:
+
+```go
+//nolint:justtrack // This test needs a store that models concurrent writes and reads.
+type memoryStore struct {
+    mu   sync.RWMutex
+    data map[string]string
+}
+```
+
+Use `//nolint:mockerytest` when running the rule on its own. The rule suggests
+an explanation; use `nolintlint` to enforce one.
+
+The rule also reports structs that embed or store Testify's `mock.Mock`.
+In tests, configure expectations with typed methods instead of `Mock.On`:
 
 ```go
 repo.EXPECT().Get(ctx, id).Return(item, nil)
 ```
 
-Regenerate older mocks if they do not expose `EXPECT()`. The rule leaves
-generated code, plain fakes, and unrelated `On` methods alone. It is part of
-`justtrack` and works with the default generated-file exclusions. Keep
-`run.tests: true` (the golangci-lint default) to check expectation calls.
+Regenerate older mocks if they do not expose `EXPECT()`. The interface check
+only considers concrete types declared in non-generated `_test.go` files
+that define methods or embed an interface as a stub. Data fixtures that
+only inherit a concrete implementation are not handwritten mocks. The rule
+skips test-only interfaces, test runner contracts and empty interfaces.
+The rule is part of `justtrack`. Keep `run.tests: true` (the golangci-lint
+default) to check test files.
 
 ## Build and check the bundle
 
